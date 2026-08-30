@@ -23,7 +23,7 @@ import type { LedgerEvent, Seat } from '../../engine/types.ts';
 import { formatW } from '../components/money.ts';
 import { T } from '../i18n/text.ts';
 import type { GameState } from '../../engine/types.ts';
-import { durationOf, playFlights, supportsViewTransitions, type AnimationSettings, type FlightRun } from './animate.ts';
+import { durationOf, playFlights,  type AnimationSettings, type FlightRun } from './animate.ts';
 import { BOARD_CELLS, ZONES, type BoardCell } from './board-layout.ts';
 import { valueOf, isCard, isBarrel, lineAtSlot } from './board-values.ts';
 import { Barrel, Chips, FlipCard } from './pieces.tsx';
@@ -188,9 +188,7 @@ export function Board({ seat, rules, game, animation, lastEvents }: BoardProps):
         {caption !== '' && <div className="board-caption">{caption}</div>}
       </div>
 
-      <p className="hint">{T.board.isomorphicNote}</p>
       <p className="hint">{T.board.expenseZoneNote}</p>
-      {!supportsViewTransitions() && <p className="hint">{T.board.noViewTransitions}</p>}
     </div>
   );
 }

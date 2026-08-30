@@ -88,7 +88,7 @@ export const T = {
   setup: {
     heading: '开局设置',
     teamCount: '参赛队数',
-    teamCountHint: '每个已解锁市场、每种产品放 N 张订单，N = 队数（04 §2-4）',
+    teamCountHint: '几支队伍一起打。队越多，订货会上抢单越激烈 —— 订单数量是按队数放的',
     seatNames: '队名',
     seed: '随机种子',
     seedHint: '同一个种子的订单池与平手骰完全相同，方便复盘和对照',
@@ -97,7 +97,7 @@ export const T = {
     strict: '严格档：租赁线转产照收 2W',
     strictHint: '关掉则复现 PPT 示范局原值（第一年末权益 53 而非 51）',
     loanMin: '贷款最小起借额（W）',
-    loanMinHint: '规则表图写「不少于 10」，S030 正文写「大于等于 1」，两处打架（04 §1-2）',
+    loanMinHint: '一次至少要借这么多。原始规则里这个数有两种写法，所以做成了可调的',
     start: '开局',
     defaultSeatNames: ['甲队', '乙队', '丙队', '丁队', '戊队', '己队'] as readonly string[],
     defaultSeed: '课堂一',
@@ -109,8 +109,10 @@ export const T = {
     quarter: '季',
     yearStart: '年初',
     yearEnd: '年末',
+    quarterOf: (q: number) => `第 ${q} 季`,
+    whenOf: (year: number, where: string) => `第 ${year} 年 · ${where}`,
+    progressTitle: '整局进度',
     finished: '本局结束',
-    step: (n: number) => `第 ${n} 步`,
     progress: (done: number, total: number) => `第 ${done} / ${total} 步`,
     cash: '现金',
     equity: '所有者权益',
@@ -122,27 +124,60 @@ export const T = {
     bankrupt: '已出局',
   },
 
+  /**
+   * 主屏文案。
+   *
+   * ⚠️ 这一节整体重写过。原来的词是**实现词汇**：「本组决策」「加入排队」
+   *    「进组时自动执行」「提交本组并推进」—— 每一个都在描述引擎怎么工作，
+   *    而不是学生在做什么。学生的脑子里没有「组」，只有「这一季我要做几件事」。
+   */
   wizard: {
-    groupOf: (n: number, total: number) => `第 ${n} / ${total} 组`,
-    autoRan: '进组时自动执行',
-    autoNote: '这些步是「必须发生的事」不是「要不要做」的选择，所以由系统按序执行并播报（D4）',
-    noAuto: '本组没有自动步',
-    decisions: '本组决策',
-    noDecisions: '本组没有需要玩家决策的步，直接推进即可',
-    pending: '待提交',
-    pendingCount: (n: number) => `已排队 ${n} 项`,
-    clearPending: '清空排队',
-    submitGroup: '提交本组并推进',
-    submitGroupHint: '排队的动作会按流程表步号依次提交，所以「组内自由」不会破坏顺序陷阱',
-    skipGroup: '本组不操作，直接推进',
+    thisQuarter: (n: number) => (n === 0 ? '这一季不用你做决定' : `这一季你要定 ${n} 件事`),
+    thisYearStart: (n: number) => (n === 0 ? '新的一年开始了' : `新的一年 —— 先定 ${n} 件事`),
+    thisYearEnd: '这一年结束了，正在结账',
+    nothingToDecide: '这一段没有你要做的决定',
+    nothingToDecideHint: '系统会把该发生的事做完。看一眼右边发生了什么，然后继续。',
+
+    /** 右栏：系统替你做了什么。原来这是一排空白卡片，学生只看得到它们是空的 */
+    autoRan: '系统替你做了',
+    decided: '本季已定',
+    decidedNone: '还没定任何事',
+    settleNote: '这些在本季结束时一起结算 —— 右上角的盘面会把钱的去向演一遍。',
+
+    goOn: '这一季就这样，继续',
+    goOnEmpty: '这一季什么都不做，继续',
+    goOnHint: '继续之后就进下一段了。已定的事会在这一刻真正发生。',
+    waitingOthers: '你交了，在等别的队',
+
+    yourCompany: '你的公司',
+    boardBig: '放大盘面',
+    boardSmall: '缩小',
+    showRule: '这条规则出自哪里？',
+    hideRule: '收起',
+
+    noDecisions: '这一步这一季用不上',
+    clearPending: '全部撤掉',
+    remove: '撤掉',
+    add: '记下来',
     nextSeat: '换下一队',
-    allSeatsDone: '各队都已提交，推进到下一组',
-    add: '加入排队',
-    remove: '移除',
-    undo: '撤销上一步',
-    undoHint: '季内可撤、跨季不可逆（D6）',
-    undoUnavailable: '本季没有可撤销的操作',
-    crossQuarterLocked: '已跨季，不能再撤',
+    allSeatsDone: '各队都交了，进入下一段',
+    undo: '上一步做错了？',
+    undoHint: '本季之内可以撤回；跨了季就定死了',
+    undoUnavailable: '这一季还没有可以撤的操作',
+    crossQuarterLocked: '已经跨季，撤不回来了',
+  },
+
+  /**
+   * 页签名。
+   *
+   * 原来第一个页签叫当前组名（「融资」「采购与产能」……）—— 它每过一组就换一个词，
+   * 学生根本认不出那是同一个地方。现在它固定叫「经营」，组名去了主屏的标题上。
+   */
+  tabs: {
+    play: '经营',
+    reports: '报表',
+    review: '复盘',
+    instructor: '讲师控台',
   },
 
   steps: {
@@ -151,7 +186,7 @@ export const T = {
     source: '出处',
     autoBadge: '自动',
     anytimeBadge: '随时可用',
-    anytimeHint: '这一步在本季内任何时点都能拉开，且不推进流程光标（D6 的应急抽屉）',
+    anytimeHint: '应急用的。本季之内随时能做，做了也不会推着流程往前走',
   },
 
   actions: {
@@ -233,7 +268,7 @@ export const T = {
     building: '在建',
     noProduct: '未贴标识牌',
     creditAvailable: (w: number) => `按上年权益，尚可贷 ${w}W`,
-    creditNote: '额度 = 上年末所有者权益 × 3 − 长短贷余额（S197）。「其他贷款」不占额度',
+    creditNote: '能借多少看上一年年末你的所有者权益：它的三倍，再减掉现在还欠着的。亏得越多，能借的越少',
     deliverable: '可交货',
     notDeliverable: '库存不足或缺 ISO',
     dueQuarter: (q: number) => `第 ${q} 季前交货`,
@@ -247,9 +282,11 @@ export const T = {
   meeting: {
     title: '订货会',
     yearOf: (y: number) => `第 ${y} 年订货会`,
+    openHint: '这一年的订单要在订货会上抢。投多少广告费决定你先挑还是后挑 —— '
+      + '钱花出去就没了，挑不到好单也不退。',
     round1: '第一轮 · 非正式投放',
     round2: '第二轮 · 正式投放',
-    round1Hint: '这一轮的投放**不花钱**，只用来试探。试选结果会全部收回（S182–S192）',
+    round1Hint: '这一轮的投放**不花钱**，只用来试探行情。选到的单等一下会全部收回，不作数',
     round2Hint: '这一轮是密封的，投出去的广告费**真的会扣**，选到的订单**真的作数**',
     sealed: '密封中',
     sealedHint: '别队看不到你的任何投放金额 —— 这是两轮制成立的前提',
@@ -257,7 +294,7 @@ export const T = {
     passScreenHint: '点「我准备好了」之前，请确保上一队已经离开屏幕',
     ready: '我准备好了',
     adTable: '广告费投放表',
-    adTableHint: '每格填投放额（W）。同一格投得多的先挑单（04 §2-5）',
+    adTableHint: '每一格填你愿意为「这个市场的这种产品」花多少广告费。同一格里投得多的那队先挑',
     lockedMarket: '本年度未解锁',
     total: '合计投放',
     submitAds: '提交本队投放',
@@ -277,7 +314,7 @@ export const T = {
     wonNone: '本年一张订单都没选到',
     rank: '名次',
     cell: '格',
-    proceed: '登记订单，进入第 5 步',
+    proceed: '收下这些订单，开始经营',
     passCellButton: '放弃本格',
     autoFinish: '剩下的自动选完',
     tieBreak: '平手裁决',
@@ -390,8 +427,8 @@ export const T = {
 
     promise: {
       title: '年初押下去的',
-      note: '实体沙盘里年初第 2 步是「在白纸上做预算」（S198），系统里不存那张白纸 ——'
-        + '这里列的是你**真金白银押下去**的三笔：接单等于承诺交货，广告费和长贷已经花掉和借到。',
+      note: '这三笔是你年初**真金白银押下去**的：接了单就等于承诺交货，广告费花了，长贷借了。'
+        + '年末回过头看，它们兑现了多少。',
       orders: '接单承诺收入',
       ordersCount: (n: number) => `${n} 张`,
       ad: '广告费',
@@ -427,8 +464,10 @@ export const T = {
       lowPoint: '全年现金最低点',
       // ⚠️ 时点传的是**算好的字符串**（「年初」「Q2」「年末」）不是季号：
       //    年初与年末阶段的 quarter 是 0，写成「第 ${q} 季」会渲出「第 0 季」，
-      //    而最低点十有八九就落在年末那五步里
-      lowPointAt: (when: string, step: number) => `${when} · 第 ${step} 步`,
+      //    而最低点十有八九就落在年末那五步里。
+      //    步号也不给了 —— 「第 6 步」对学生没有意义，而那一笔是什么事，
+      //    紧跟着的那行流水备注已经说了
+      lowPointAt: (when: string) => when,
       lowPointNote: '报表上看不到这个数 —— 资产负债表只有年末那一列。'
         + '而破产是现金问题不是利润问题：年末好看，不代表年中付得出钱。',
     },
@@ -481,55 +520,24 @@ export const T = {
   board: {
     title: '盘面',
     placeholder: '94 个格位已按 01 号文档铺齐并接上取值。筹码飞行动画要不要做，看「M4 第 1 天」那一页的验证结果',
-    isomorphicNote:
-      '同构复刻：格位集合、名称、分区归属、邻接关系与实体盘完全一致，**朝向统一为可读**。'
-      + '实体盘上财务中心与费用区是 180° 倒印的、营销与规划中心是 90° 侧转的 —— '
-      + '那是「摊在桌上五个人围坐」的家具特性，不是版式设计，照搬会让屏幕上四成中文是倒的。',
+    /* 「同构复刻」那段设计理由原来是直接印在盘面上方的一段正文。
+       它解释的是**我为什么把实体盘倒印的财务中心正过来** —— 那是给读代码的人看的，
+       已经移进 board-layout.ts 的注释里。学生看盘面不需要先读一段版式说明。 */
     finance: '财务中心',
     production: '生产中心',
     logistics: '物流中心',
     marketing: '营销与规划中心',
     expenses: '费用区',
-    expenseZoneNote: '年末结账时 13 格全部清零、收缴银行（S179）',
+    expenseZoneNote: '这一年花掉的钱都记在这里。年末结账时全部清零 —— 花出去的就是花出去了',
     playLast: (n: number) => `回放刚才这一组（${n} 条）`,
     playYear: (n: number, sec: number) => `回放全年（${n} 枚筹码 · 约 ${sec} 秒）`,
     skip: '跳过',
-    noViewTransitions: '这台机器不支持 View Transitions —— 状态切换会是瞬间的，功能不受影响',
     animation: '动画',
     animationOff: '关闭动画',
     animationOn: '开启动画',
     animationHint: '动画只演状态之间的差，绝不改状态。关掉之后所有功能照常，只是没有过场',
     speed: '倍速',
-    barrel: '贷款桶（桶里的字条写着金额，S032）',
-  },
-
-  spike: {
-    title: 'M4 第 1 天：这 3 周该不该花',
-    why:
-      'D8 说盘面的价值是「让每个规则动作可见」，但 D4 已定「自动步进组时立即执行」——'
-      + '也就是说**筹码是自己动的**，学生看的是过场动画，不是自己的手。'
-      + '而实体沙盘的教学机制核心恰恰是「学生自己的手把筹码挪过去」：挪的时候他必须先想清楚'
-      + '从哪个格挪到哪个格，那一刻才发生学习。这个机制正是数字化时第一个丢掉的东西。',
-    play: '演一遍（筹码飞行）',
-    playText: '只看那行字',
-    reset: '重置',
-    waiting: '（点上面的按钮）',
-    optionA: '表达 A · 一行字',
-    optionAHint: '现在的界面就是这样：事件流水里滚出一行，看完就过去了',
-    optionB: '表达 B · 筹码从现金库飞到「租金」格',
-    optionBHint: '纯 HTML/CSS + WAAPI，零依赖。这就是那 3 周要做的东西的样子',
-    line: (amount: number, before: number, after: number) => `支付租金 ${amount}W，现金 ${before} → ${after}`,
-    floatLabel: (amount: number) => `−${amount}W 租金`,
-    question: '把这一页拿给一个没做过这个项目的人看，问他一句话',
-    questionHint: '「右边这个，比左边那行字，多教会了你什么？」—— 他的回答决定下面哪一行。',
-    answer: '他的回答',
-    thenWhat: '那就',
-    cost: '成本',
-    answerNo: '「没有」/ 说不上来',
-    answerYes: '「看见钱从哪儿到哪儿去了」之类的具体收获',
-    branchNo: '盘面就停在现在这样：静态格位 + 数字标注 + 高亮（**已完成**）',
-    branchYes: '按 07 号方案做：animate.ts（View Transitions + WAAPI）+ 事件类型→格位对照表 + 讲师的动画速度/跳过开关',
-    hours: (h: number) => `约 ${h} 小时`,
+    barrel: '贷款桶 —— 桶里那张字条写着借了多少',
   },
 
   errors: {
@@ -590,7 +598,7 @@ export const T = {
     needSeat: '至少要有一个席位',
     anytimeOutsideQuarter: '「随时进行」的应急通道只在季度内可用，当前不在季度阶段',
     outOfGroup: (step: number, title: string) =>
-      `第 ${step} 步不属于当前的「${title}」组，现在下发会被匹配到下一季的同一步`,
+      `这件事不属于现在的「${title}」，等轮到它的时候再做（否则会落到下一季去）` + (step > 0 ? '' : ''),
   },
 
   common: {
@@ -658,8 +666,7 @@ export const T = {
     },
 
     retry: '重新连接',
-    lostHint: '先刷新一次；还是连不上就叫讲师。'
-      + '课堂保险在讲师那台笔记本上 —— 服务器起不来时，他可以退回单机热座把课上完（07 §网络挂了）',
+    lostHint: '先刷新一次；还是连不上就叫讲师 —— 服务器起不来时他可以退回单机模式把课上完。',
     projectorHint: '打开网址 → 输房间码 → 选自己的队',
     projectorTitle: '投影屏',
     login: '讲师登录',
@@ -670,7 +677,7 @@ export const T = {
     resumeRoom: '接着上次课打',
     resumeHint: '输上次课的房间码。存档停在年末结账后，六队都回到那一年年末的状态',
     startYear: '从第几年开打',
-    startYearHint: '大于 1 时，前面那些年由 RuleBot 真打一遍生成 —— 六年是结构不是参数，不能砍年限（07 §R4）',
+    startYearHint: '填大于 1 就跳过前面那些年：系统会让机器人**真打一遍**生成开局，不是造一个好看的数字',
     archive: '存档下课',
     archiveHint: '只有年末结账后才能存 —— 停在季度中途，下节课谁都接不回去',
     archiveNotReady: '还没到年末，现在存下节课接不回去',
@@ -732,7 +739,7 @@ export const T = {
       seatsEmpty: '这个房间还没有席位',
       toBot: '转托管',
       toHuman: '交还学生',
-      roleAcl: '按五角色分权（D15：默认关，Alice 老师上课不分角色）',
+      roleAcl: '按五个角色分权（默认关：一队一台机器，不分角色）',
       exportCsv: '导出成绩（CSV）',
       autoFinishDraft: '剩下的自动选完',
       skipTurn: '跳过当前这一手',

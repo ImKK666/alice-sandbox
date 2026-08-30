@@ -50,7 +50,6 @@ try {
   const { Wizard } = await server.ssrLoadModule('/wizard/Wizard.tsx');
   const { Reports } = await server.ssrLoadModule('/reports/Reports.tsx');
   const { Board } = await server.ssrLoadModule('/board/Board.tsx');
-  const { Spike } = await server.ssrLoadModule('/board/Spike.tsx');
   const { Meeting } = await server.ssrLoadModule('/meeting/Meeting.tsx');
   const { InstructorConsole } = await server.ssrLoadModule('/instructor/Console.tsx');
 
@@ -92,7 +91,6 @@ try {
       h(Board, { seat, rules: RULES, game: hs.game, animation: { enabled: false, speed: 1 }, lastEvents: hs.lastEvents }),
     ),
   );
-  ok('Spike · M4 第 1 天的验证页', renderToString(h(Spike)));
   ok(
     'Reports · 全手填判错档',
     renderToString(h(Reports, { game: hs.game, rules: RULES, seat, mode: 'manual' })),

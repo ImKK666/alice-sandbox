@@ -217,6 +217,14 @@ label { display: inline-flex; align-items: center; gap: 6px; }
 .hud .brand { font-weight: 600; letter-spacing: 0.5px; }
 .hud .spacer { flex: 1; }
 .hud .clock { font-family: var(--font-money); font-variant-numeric: tabular-nums; }
+.hud .seat-name { font-weight: 600; color: var(--accent); }
+/* 「第 8 / 606 步」换成一条进度条：走到哪儿一眼看得出来，
+   而具体第几步是引擎的事，不该占学生的注意力 */
+.hud .progress {
+  width: 150px; height: 6px; border-radius: 3px;
+  background: var(--line-soft); overflow: hidden;
+}
+.hud .progress-fill { display: block; height: 100%; background: var(--accent); }
 .hud .stat { display: flex; flex-direction: column; line-height: 1.25; }
 .hud .stat .k { font-size: 11px; color: var(--ink-faint); }
 .hud .stat .v { font-family: var(--font-money); font-variant-numeric: tabular-nums; font-weight: 600; }
@@ -303,6 +311,77 @@ tr.dim > td { color: var(--ink-faint); }
 .mark.wrong { color: var(--bad); }
 td.cell-wrong { background: var(--bad-soft); }
 td.cell-ok { background: var(--good-soft); }
+
+/* ---------------------------------------------------------------- 主屏（重做）
+ *
+ * 左边是「这一季你要定的几件事」，右边是常驻的盘面 + 播报 + 已定清单。
+ *
+ * 右栏 380px 是量出来的：盘面锁 3:2，380 宽 → 253 高，94 个格子在这个尺寸下
+ * 看得出「哪个区有东西」但数不清筹码 —— 所以给了一个「放大盘面」开关，
+ * 打开之后盘面占满整行（.board-first）。
+ */
+
+.play { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; align-items: start; }
+.play.board-first { grid-template-columns: minmax(0, 1fr); }
+.play.board-first .play-side { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.play-main { min-width: 0; }
+.play-side { min-width: 0; }
+
+.play-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+.play-head h2 { margin: 0; font-size: 20px; }
+.chip {
+  font-size: 12px; padding: 2px 9px; border-radius: 11px;
+  background: var(--accent-soft); color: var(--accent); white-space: nowrap;
+}
+
+/* 一件要定的事 */
+.decisions { display: flex; flex-direction: column; gap: 12px; }
+.decision {
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--paper);
+  padding: 12px 14px 10px;
+}
+.decision > header { display: flex; align-items: center; gap: 9px; margin-bottom: 6px; }
+.decision > header h3 { margin: 0; font-size: 16px; }
+/* 序号是**这一屏的第几件事**，不是流程表步号 —— 圆圈是为了让这一点看得出来 */
+.decision > header .n {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border-radius: 50%;
+  background: var(--accent); color: var(--ink-inverse);
+  font-size: 12px; font-weight: 700; flex: none;
+}
+
+/* 人话那一段。比正文稍大一点、行距松一点 —— 它是要被读的，不是被扫的 */
+.decision .say {
+  margin: 0 0 10px;
+  padding-left: 31px;
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--ink-soft);
+}
+.decision-body { padding-left: 31px; }
+
+/* 规则依据。默认收着，展开也压到最小 —— 它是给老师的脚注，不是给学生的正文 */
+.decision .source { margin: 8px 0 0 31px; font-size: 11.5px; color: var(--ink-faint); }
+button.linky {
+  border: none; background: none; padding: 2px 0 0 31px;
+  font-size: 11.5px; color: var(--ink-faint); text-decoration: underline dotted;
+}
+button.linky:hover { color: var(--accent); }
+
+.go-on { display: flex; align-items: center; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
+.go-on button.big { font-size: 15px; font-weight: 600; padding: 10px 22px; }
+
+/* 右栏 */
+.side-card { margin-bottom: 12px; }
+.side-card h4 { margin: 0 0 8px; font-size: 13px; color: var(--ink-soft); }
+.side-board .board-surface { margin-top: 6px; }
+
+/* 系统替你做了什么。原来这是一排空白的自动步卡片 */
+.did { list-style: none; margin: 0; padding: 0; font-size: 12.5px; line-height: 1.7; }
+.did li { padding: 4px 0 4px 14px; position: relative; color: var(--ink-soft); }
+.did li::before { content: "·"; position: absolute; left: 3px; color: var(--accent); font-weight: 700; }
 
 /* ---------------------------------------------------------------- 向导 */
 
@@ -522,14 +601,9 @@ tr.cell-wrong-row > td { background: var(--bad-soft); }
   background: var(--accent); opacity: 0.75;
 }
 
-/* ---------------------------------------------------------------- spike */
-
-.spike-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
-.spike-text {
   min-height: 120px; display: flex; align-items: center; justify-content: center;
   font-size: 18px; border: 1px dashed var(--line); border-radius: var(--r-md); background: var(--paper-tint);
 }
-.spike-surface {
   position: relative; width: 100%; aspect-ratio: 3 / 1.2;
   background: var(--board-bg); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden;
 }

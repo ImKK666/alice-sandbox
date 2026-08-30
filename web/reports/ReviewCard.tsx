@@ -16,6 +16,7 @@ import { useState } from 'react';
 import type { Rules } from '../../engine/rules.ts';
 import type { GameState, Seat } from '../../engine/types.ts';
 import { formatW } from '../components/money.ts';
+import { Rich } from '../components/Rich.tsx';
 import { T } from '../i18n/text.ts';
 import { playedYears, reviewCard, type BridgeLine, type CashFlowRow, type Finding } from './review-card.ts';
 
@@ -42,7 +43,9 @@ function Findings(props: { readonly findings: readonly Finding[] }): React.JSX.E
           <span className="mark" aria-hidden="true">
             {T.review.findings.severityMark[f.severity]}
           </span>
-          <span>{f.text}</span>
+          <span>
+            <Rich text={f.text} />
+          </span>
         </li>
       ))}
     </ul>
@@ -206,7 +209,9 @@ export function ReviewCard({ game, rules, seat }: ReviewCardProps): React.JSX.El
                 </tr>
               </tbody>
             </table>
-            <p className="hint">{r.promise.note}</p>
+            <p className="hint">
+              <Rich text={r.promise.note} />
+            </p>
           </div>
 
           <div className="card">
@@ -268,7 +273,7 @@ export function ReviewCard({ game, rules, seat }: ReviewCardProps): React.JSX.El
                 <span className={card.lowPoint.cashFen < 0 ? 'money-text neg' : 'money-text'}>
                   {formatW(card.lowPoint.cashFen)}
                 </span>
-                <span className="hint">{r.cash.lowPointAt(card.lowPoint.when, card.lowPoint.step)}</span>
+                <span className="hint">{r.cash.lowPointAt(card.lowPoint.when)}</span>
               </div>
               <div className="hint">{card.lowPoint.note}</div>
               <div className="hint">{r.cash.lowPointNote}</div>

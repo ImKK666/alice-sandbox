@@ -13,13 +13,11 @@ import { useEffect, useState } from 'react';
 
 import { advanceTo } from '../engine/apply.ts';
 import { positionIndex } from '../engine/flow.ts';
-import { ownersEquity, balanceSheet, availableCredit } from '../engine/ledger.ts';
+import { ownersEquity, balanceSheet } from '../engine/ledger.ts';
 import { RULES, type Rules } from '../engine/rules.ts';
 import { DEV_SESSION, withOverrides, type Disclosure, type ReportMode, type Session } from '../engine/session.ts';
 import type { Action, GameState, Seat } from '../engine/types.ts';
 import { FEN_PER_W } from '../engine/money.ts';
-import { Board } from './board/Board.tsx';
-import { Spike } from './board/Spike.tsx';
 import { Money } from './components/Money.tsx';
 import { formatW } from './components/money.ts';
 import { DISCLOSURE_NAMES, REPORT_MODE_HINTS, REPORT_MODE_NAMES, T } from './i18n/text.ts';
@@ -32,10 +30,8 @@ import { Reports } from './reports/Reports.tsx';
 import { ReviewCard } from './reports/ReviewCard.tsx';
 import type { SeatSummary } from '../server/protocol.ts';
 import {
-  advancePhase,
   canUndo,
   createHotSeat,
-  focusOf,
   setActiveSeat,
   submitNow,
   totalSteps,
@@ -167,6 +163,16 @@ function Setup(props: { readonly onStart: (session: Session, names: readonly str
 // HUD
 // ============================================================================
 
+/**
+ * 顶栏。
+ *
+ * ⚠️ 原来这里写的是「1 年 · Q1 · **第 0 步**」和「**第 8 / 606 步**」——
+ *    那是引擎的流程表坐标。学生的脑子里没有 606 步，只有「第几年第几季」。
+ *    步号换成了一条年度进度条：走到哪儿一眼看得出来，具体第几步不关他的事。
+ *
+ * 「尚可贷」也拿掉了：它是一个只有在借钱那一步才需要的数，
+ * 而那一步的卡片上本来就写着。顶栏只留三个**任何时候都想知道**的数。
+ */
 function Hud(props: { readonly hs: HotSeat; readonly seat: Seat }): React.JSX.Element {
   const { hs, seat } = props;
   const g = hs.game;
@@ -178,14 +184,17 @@ function Hud(props: { readonly hs: HotSeat; readonly seat: Seat }): React.JSX.El
         ? T.hud.yearStart
         : g.phase === 'yearEnd'
           ? T.hud.yearEnd
-          : `Q${g.quarter}`;
+          : T.hud.quarterOf(g.quarter);
+  const done = positionIndex(g);
+  const total = totalSteps(hs.rules);
   return (
     <div className="hud">
       <span className="brand">{T.app.title}</span>
-      <span className="clock">
-        {g.year} {T.hud.year} · {where} · {T.hud.step(g.step)}
+      <span className="seat-name">{seat.name}</span>
+      <span className="clock">{T.hud.whenOf(g.year, where)}</span>
+      <span className="progress" title={T.hud.progressTitle}>
+        <span className="progress-fill" style={{ width: `${Math.round((done * 100) / total)}%` }} />
       </span>
-      <span className="hint">{T.hud.progress(positionIndex(g), totalSteps(hs.rules))}</span>
       <span className="spacer" />
       <span className="stat">
         <span className="k">{T.hud.cash}</span>
@@ -203,12 +212,6 @@ function Hud(props: { readonly hs: HotSeat; readonly seat: Seat }): React.JSX.El
         <span className="k">{T.hud.assets}</span>
         <span className="v">
           <Money fen={b.totalAssetsFen} />
-        </span>
-      </span>
-      <span className="stat">
-        <span className="k">{T.hud.credit}</span>
-        <span className="v">
-          <Money fen={availableCredit(seat, seat.priorYearEquityFen, hs.rules)} />
         </span>
       </span>
     </div>
@@ -278,7 +281,15 @@ function FinalScreen(props: {
 // 主界面
 // ============================================================================
 
-type Tab = 'wizard' | 'reports' | 'review' | 'board' | 'instructor' | 'spike';
+/**
+ * 页签。
+ *
+ * 原来有六个：`融资 | 财务报表 | 复盘卡 | 盘面 | 讲师控台 | M4 第 1 天：这 3 周该不该花`。
+ * 最后那个是**内部决策验证页**（09 号文档自己写着「已完成使命」），它一直挂在
+ * 学生的屏幕上。`盘面` 并进了「经营」——  它现在是主屏的常驻右栏，
+ * 藏在一个要主动点开的页签里等于 M4 那三周白做。
+ */
+type Tab = 'play' | 'reports' | 'review' | 'instructor';
 
 /**
  * 模式选择。
@@ -379,7 +390,7 @@ function Classroom({ hostRequested }: { readonly hostRequested: boolean }): Reac
  */
 export function HotSeatApp(): React.JSX.Element {
   const [hs, setHs] = useState<HotSeat | null>(null);
-  const [tab, setTab] = useState<Tab>('wizard');
+  const [tab, setTab] = useState<Tab>('play');
   /** 已经开过订货会的年份。0 = 还没开过 */
   const [meetingDoneYear, setMeetingDoneYear] = useState(0);
   const [meetingOpen, setMeetingOpen] = useState(false);
@@ -433,7 +444,7 @@ export function HotSeatApp(): React.JSX.Element {
             <h2>
               {T.labels.yearNo(hs.game.year)} · {T.hud.yearStart}
             </h2>
-            <p className="hint">{T.wizard.autoNote}</p>
+            <p className="hint">{T.meeting.openHint}</p>
             <button
               className="primary"
               onClick={() => {
@@ -487,30 +498,20 @@ export function HotSeatApp(): React.JSX.Element {
     );
   }
 
-  const focus = focusOf(hs.game);
-
   return (
     <div className="app">
       <Hud hs={hs} seat={seat} />
 
       <div className="tabs no-print">
-        {(['wizard', 'reports', 'review', 'board', 'instructor', 'spike'] as const).map((t) => (
+        {(['play', 'reports', 'review', 'instructor'] as const).map((t) => (
           <button key={t} aria-selected={tab === t} onClick={() => setTab(t)}>
-            {t === 'wizard'
-              ? focus.kind === 'quarter'
-                ? focus.group.title
-                : focus.kind === 'yearStart'
-                  ? T.hud.yearStart
-                  : T.hud.yearEnd
+            {t === 'play'
+              ? T.tabs.play
               : t === 'reports'
-                ? T.reports.title
+                ? T.tabs.reports
                 : t === 'review'
-                  ? T.review.title
-                  : t === 'board'
-                    ? T.board.title
-                    : t === 'spike'
-                      ? T.spike.title
-                      : T.instructor.title}
+                  ? T.tabs.review
+                  : T.tabs.instructor}
           </button>
         ))}
         <span className="spacer" style={{ flex: 1 }} />
@@ -546,31 +547,12 @@ export function HotSeatApp(): React.JSX.Element {
           </div>
         )}
 
-        {tab === 'wizard' && (
-          <>
-            {(focus.kind === 'yearStart' || focus.kind === 'yearEnd') && (
-              <div className="card no-print">
-                <div className="row">
-                  <h3 style={{ margin: 0 }}>{focus.group.title}</h3>
-                  <span className="spacer" style={{ flex: 1 }} />
-                  <button className="primary" onClick={() => setHs(advancePhase(hs))}>
-                    {focus.kind === 'yearStart' ? T.wizard.submitGroup : T.common.next}
-                  </button>
-                </div>
-              </div>
-            )}
-            <Wizard hs={hs} setHs={setHs} />
-          </>
-        )}
+        {tab === 'play' && <Wizard hs={hs} setHs={setHs} />}
         {tab === 'reports' && <Reports game={hs.game} rules={hs.rules} seat={seat} mode={hs.session.reportMode} />}
         {tab === 'review' && <ReviewCard game={hs.game} rules={hs.rules} seat={seat} />}
-        {tab === 'board' && (
-          <Board seat={seat} rules={hs.rules} game={hs.game} animation={hs.animation} lastEvents={hs.lastEvents} />
-        )}
         {tab === 'instructor' && <InstructorConsole hs={hs} setHs={setHs} />}
-        {tab === 'spike' && <Spike />}
 
-        {hs.lastEvents.length > 0 && tab === 'wizard' && (
+        {hs.lastEvents.length > 0 && tab === 'play' && (
           <div className="card no-print">
             <h3>{T.instructor.log}</h3>
             <ul className="events">

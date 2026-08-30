@@ -19,6 +19,7 @@ import { PRODUCTS } from '../../engine/structure.ts';
 import type { AdSpend, GameState, MarketId, Order, ProductId } from '../../engine/types.ts';
 import { MoneyInput } from '../components/MoneyInput.tsx';
 import { formatW } from '../components/money.ts';
+import { Rich } from '../components/Rich.tsx';
 import { MARKET_NAMES, PRODUCT_NAMES, ISO_NAMES, T } from '../i18n/text.ts';
 import {
   autoFinish,
@@ -132,7 +133,7 @@ export function Meeting({ game, rules, session, onDone }: MeetingProps): React.J
     return (
       <div className="meeting card">
         <h2>{T.meeting.yearOf(game.year)}</h2>
-        <p className="note">{T.meeting.round1Hint}</p>
+        <p className="note"><Rich text={T.meeting.round1Hint} /></p>
         <p className="hint">
           {T.board.marketing}：{markets.map((m) => MARKET_NAMES[m]).join('、')} ·{' '}
           {seats.length} {T.common.seat} × {markets.length * PRODUCTS.length} {T.meeting.cell}

@@ -18,7 +18,6 @@ import type { Rules } from '../../engine/rules.ts';
 import type { Session } from '../../engine/session.ts';
 import type { StepGroup } from '../../engine/groups.ts';
 import type { AnimationSettings } from '../board/animate.ts';
-import { Board } from '../board/Board.tsx';
 import { Money } from '../components/Money.tsx';
 import { formatW } from '../components/money.ts';
 import { MoneyInput } from '../components/MoneyInput.tsx';
@@ -54,12 +53,12 @@ export type OnlineProps = {
  * 复盘卡在联机下同样可用：它只读**自己的**科目流水（`ClientView.log` 本来就只有自己的），
  * 所以不需要服务端多下发一个字节，也不会泄漏别队的任何东西。
  */
-type Tab = 'wizard' | 'reports' | 'review' | 'board' | 'host';
+type Tab = 'play' | 'reports' | 'review' | 'host';
 
 export function Online(props: OnlineProps): React.JSX.Element {
   const [online, setOnline] = useState<OnlineState>(() => emptyOnline(props.seatId, props.seatToken, props.hostToken));
   const [status, setStatus] = useState<NetStatus>('connecting');
-  const [tab, setTab] = useState<Tab>('wizard');
+  const [tab, setTab] = useState<Tab>('play');
   const stateRef = useRef(online);
   stateRef.current = online;
 
@@ -121,11 +120,16 @@ export function Online(props: OnlineProps): React.JSX.Element {
     <div className="app">
       <div className="hud">
         <span className="brand">{T.app.title}</span>
+        <span className="seat-name">{seat.name}</span>
         <span className="clock">
-          {room.year} {T.hud.year} · {room.roomPhase === 'draft' ? T.meeting.title : `Q${room.quarter}`} ·{' '}
-          {T.hud.step(hs.game.step)}
+          {T.hud.whenOf(room.year, room.roomPhase === 'draft' ? T.meeting.title : T.hud.quarterOf(room.quarter))}
         </span>
-        <span className="hint">{T.hud.progress(positionIndex(hs.game), 101 * room.totalYears)}</span>
+        <span className="progress" title={T.hud.progressTitle}>
+          <span
+            className="progress-fill"
+            style={{ width: `${Math.round((positionIndex(hs.game) * 100) / (101 * room.totalYears))}%` }}
+          />
+        </span>
         <span className="spacer" />
         <span className="stat">
           <span className="k">{T.hud.cash}</span>
@@ -155,18 +159,16 @@ export function Online(props: OnlineProps): React.JSX.Element {
 
       <div className="tabs no-print">
         {(
-          ['wizard', 'reports', 'review', 'board', ...(props.hostToken === '' ? [] : (['host'] as const))] as readonly Tab[]
+          ['play', 'reports', 'review', ...(props.hostToken === '' ? [] : (['host'] as const))] as readonly Tab[]
         ).map((t) => (
           <button key={t} aria-selected={tab === t} onClick={() => setTab(t)}>
-            {t === 'wizard'
-              ? (room.group?.title ?? T.hud.yearStart)
+            {t === 'play'
+              ? T.tabs.play
               : t === 'reports'
-                ? T.reports.title
+                ? T.tabs.reports
                 : t === 'review'
-                  ? T.review.title
-                  : t === 'board'
-                    ? T.board.title
-                    : T.net.host.title}
+                  ? T.tabs.review
+                  : T.net.host.title}
           </button>
         ))}
         <span className="spacer" style={{ flex: 1 }} />
@@ -204,7 +206,7 @@ export function Online(props: OnlineProps): React.JSX.Element {
           />
         ) : (
           <>
-            {tab === 'wizard' && (
+            {tab === 'play' && (
               <Wizard
                 hs={hs}
                 setHs={(next) => {
@@ -227,15 +229,6 @@ export function Online(props: OnlineProps): React.JSX.Element {
               <Reports game={hs.game} rules={props.rules} seat={seat} mode={props.session.reportMode} />
             )}
             {tab === 'review' && <ReviewCard game={hs.game} rules={props.rules} seat={seat} />}
-            {tab === 'board' && (
-              <Board
-                seat={seat}
-                rules={props.rules}
-                game={hs.game}
-                animation={online.animation}
-                lastEvents={online.lastEvents}
-              />
-            )}
             {tab === 'host' && (
               <HostPanel
                 hostToken={props.hostToken}

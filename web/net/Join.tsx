@@ -17,6 +17,7 @@
 
 import { useEffect, useState } from 'react';
 
+import { Rich } from '../components/Rich.tsx';
 import { T } from '../i18n/text.ts';
 import type { JoinErrorCode, RoomListEntry, SeatSummary } from '../../server/protocol.ts';
 import { createRoom, hostLogin, joinRoom, listRooms } from './client.ts';
@@ -269,7 +270,7 @@ function HostRooms(props: {
               onChange={(e) => setStartYear(Math.max(1, Math.min(6, Math.trunc(Number(e.target.value)))))}
             />
           </label>
-          <span className="hint">{T.net.startYearHint}</span>
+          <span className="hint"><Rich text={T.net.startYearHint} /></span>
         </div>
 
         <div className="row">

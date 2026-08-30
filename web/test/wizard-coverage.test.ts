@@ -14,9 +14,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { QUARTER, YEAR_END, YEAR_START } from '../../engine/steps/index.ts';
+import { ALL_STEPS, QUARTER, YEAR_END, YEAR_START } from '../../engine/steps/index.ts';
 import type { StepMeta } from '../../engine/steps/kit.ts';
 import { MEETING_STEPS, PANEL_KEYS } from '../wizard/registry.ts';
+import { GUIDE, guideOf, isDecision } from '../i18n/guide.ts';
+import { T } from '../i18n/text.ts';
+import { TERMS } from '../i18n/terms.ts';
 
 type Entry = { readonly phase: string; readonly meta: StepMeta };
 
@@ -78,4 +81,110 @@ test('年末 5 步全自动，一个面板都不该有', () => {
     if (e.phase !== 'yearEnd') continue;
     assert.ok(!PANEL_KEYS.includes(`yearEnd:${e.meta.step}` as never), `年末第 ${e.meta.step} 步不该有面板`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// 每一步都必须有「人话」
+// ---------------------------------------------------------------------------
+//
+// 使用者看完第一版界面之后问的那句「这个前端是给谁看的」，根子在这里：
+// 屏幕上说的是引擎的话（步号、`02-核心玩法.md §3.1`、`（D4）`）。
+// `guide.ts` 是那句话的解药，而**漏掉一条就等于界面上有一块地方在说引擎的话** ——
+// 那种缺失在界面上看起来只是「这张卡的说明短了点」，没人会发现。
+
+test('每一个流程步都有一条人话 —— 决策步给标题和后果，自动步给一句播报', () => {
+  const missing: string[] = [];
+  const wrongKind: string[] = [];
+  for (const s of ALL_STEPS) {
+    const g = guideOf(s.meta.phase, s.meta.step);
+    if (g === undefined) {
+      missing.push(`${s.meta.phase}:${s.meta.step} ${s.meta.name}`);
+      continue;
+    }
+    // 「玩家要动手吗」有两个来源，缺一不可：
+    //   · 有面板 —— 界面上有输入框（含 quarter:4 这种 auto 但要确认金额的步）
+    //   · meta.auto === false —— 引擎说这一步等玩家（含 yearStart:3 广告投放，
+    //     它没有普通面板，因为整段流程由订货会那一屏承担）
+    // 两者取或。少考虑一边，这条测试就会把对的东西判成错的
+    const hasPanel = PANEL_KEYS.includes(`${s.meta.phase}:${s.meta.step}` as (typeof PANEL_KEYS)[number]);
+    const playerActs = hasPanel || !s.meta.auto;
+    if (playerActs !== isDecision(g)) {
+      wrongKind.push(
+        `${s.meta.phase}:${s.meta.step} ${s.meta.name}（要玩家动手=${playerActs}，写成了${isDecision(g) ? '决策' : '播报'}）`,
+      );
+    }
+  }
+  assert.deepEqual(missing, [], `这些步在界面上还在说引擎的话：\n  ${missing.join('\n  ')}`);
+  assert.deepEqual(wrongKind, [], `人话的种类和面板对不上：\n  ${wrongKind.join('\n  ')}`);
+});
+
+test('人话里不许出现文档引用、决策记录编号或步号 —— 那正是要清掉的东西', () => {
+  // 规则依据没有被删，它移到了每张卡的「为什么」折叠里（读的是 meta.doc / meta.source）。
+  // 这条守的是：**别再漂回正文里来。**
+  const banned = [/\.md/, /§/, /（D\d/, /\(D\d/, /\bS\d{3}\b/, /第 \d+ 步/];
+  const bad: string[] = [];
+  for (const [key, g] of Object.entries(GUIDE)) {
+    const text = isDecision(g) ? `${g.title} ${g.why}` : g.did;
+    for (const re of banned) {
+      if (re.test(text)) bad.push(`${key}：命中 ${String(re)}`);
+    }
+  }
+  assert.deepEqual(bad, [], `人话里混进了开发者的话：\n  ${bad.join('\n  ')}`);
+});
+
+test('术语解释不用术语解释术语 —— 那是最常见的失败方式', () => {
+  // 学生没学过会计（08 号文档第 5 题已答）。一条解释里如果又出现另一个没解释过的
+  // 会计词，等于没解释。这里只挡最硬的那几个：解释自己时不能用自己
+  const bad: string[] = [];
+  for (const [term, text] of Object.entries(TERMS)) {
+    if (text.includes(term)) bad.push(`「${term}」的解释里又用了「${term}」`);
+  }
+  assert.deepEqual(bad, []);
+  // 每条都要真的说了点什么，不能是占位
+  for (const [term, text] of Object.entries(TERMS)) {
+    assert.ok(text.length >= 15, `「${term}」的解释太短，等于没解释`);
+  }
+});
+
+test('★ 学生看得到的文案里，一个文档引用 / 幻灯片号 / 决策记录编号都不许有', () => {
+  // 使用者看完第一版界面之后问的那句「这个前端是给谁看的」，
+  // 直接来源就是屏幕上那些 `02-核心玩法.md §3.1`、`（D4）`、`S197`。
+  // 清一遍容易，**难的是不让它漂回来** —— 所以做成一条测试。
+  //
+  // 规则依据没有被删：它在每张决策卡的「为什么」折叠里，读的是 meta.doc / meta.source，
+  // 那是引擎的字段，不经过文案表。这条守的是**文案表**这一侧。
+  const BAN: readonly (readonly [RegExp, string])[] = [
+    [/S\d{3}/, '幻灯片号'],
+    [/§/, '文档小节号'],
+    [/\.md/, '文档文件名'],
+    [/[（(]D\d/, '决策记录编号'],
+    [/image\d/, '素材图编号'],
+    [/View Transitions/, '浏览器 API 名'],
+    [/M\d 验收/, '里程碑验收条款'],
+    [/RuleBot/, '内部实现名'],
+  ];
+  const hits: string[] = [];
+  const walk = (node: unknown, path: string): void => {
+    if (typeof node === 'string') {
+      for (const [re, what] of BAN) {
+        if (re.test(node)) hits.push(`${path}（${what}）：${node.slice(0, 60)}`);
+      }
+      return;
+    }
+    if (typeof node === 'function') {
+      // 带数字的句子写成函数，调一次拿到成品再查
+      try {
+        const out = (node as (...a: unknown[]) => unknown)(1, 2, 3, 4, 5);
+        if (typeof out === 'string') walk(out, `${path}()`);
+      } catch {
+        /* 参数形状对不上就跳过 —— 这条测试不负责调用约定 */
+      }
+      return;
+    }
+    if (node !== null && typeof node === 'object') {
+      for (const [k, v] of Object.entries(node)) walk(v, path === '' ? k : `${path}.${k}`);
+    }
+  };
+  walk(T, '');
+  assert.deepEqual(hits, [], `文案表里还有开发者的话：\n  ${hits.join('\n  ')}`);
 });
