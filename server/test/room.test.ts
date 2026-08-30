@@ -23,6 +23,7 @@ import {
   setController,
   stageGroup,
   startPlaying,
+  submitAds,
   takeOverOffline,
   tick,
   type Room,
@@ -522,4 +523,65 @@ test('roomInfo 下发的是待放行名单本身，不是一个数字', () => {
   assert.equal(p.waitedMs, 3_000);
   // 名单里不许出现任何令牌：学生端也收得到这一份
   assert.equal(JSON.stringify(info.pendingJoins).includes('tok'), false);
+});
+
+test('★ 没人坐的席位在订货会里不该被当成真人 —— 否则每一手空等 20 秒', () => {
+  // 课堂上「6 个席位来了 4 个学生」是常态。空着的那两个席位在
+  // `barrierMet` 和 `maybeStartSelection` 里都被正确跳过了（两处都写着
+  // `controller === 'bot' || token === ''`），**唯独挑单那条路只看了 controller**。
+  //
+  // 于是空席位轮到时会挂一个 20 秒倒计时，而永远没人来应 ——
+  // 蛇形轮次制一格轮 3~5 次、20 个格，订货会会拖到几十分钟，
+  // 全班盯着一个根本不存在的队的倒计时。
+  const clock = manualClock();
+  const { room: base, timings } = setup(3, { turnTimeoutMs: 20_000 });
+
+  // 只坐第一个席位，另外两个空着 —— 这就是「来的人比席位少」
+  const seated = join(base, { name: '甲队', seatId: 'S1' }, clock, fakeToken);
+  assert.ok(seated.ok);
+  let room = startPlaying(seated.room, clock, timings);
+
+  let guard = 0;
+  while (room.roomPhase !== 'draft' && guard++ < 3000) {
+    clock.advance(100);
+    const g = currentGroup(room);
+    if (g !== null) {
+      for (const s of room.seats) {
+        if (s.token === '') continue;
+        const out = stageGroup(room, s.token, g.key, [], clock);
+        if (out.ok) room = out.room;
+      }
+    }
+    room = tick(room, clock, timings).room;
+  }
+  assert.equal(room.roomPhase, 'draft');
+
+  // 甲队交掉自己的广告，另外两个空席位由系统代投（maybeStartSelection 已经这么做了）
+  room = submitAds(room, room.seats[0]!.token, 'trial', [{ market: 'local', product: 'P1', amountFen: 1000 }], clock, timings);
+  assert.notEqual(room.draft, null, '广告齐了就该开挑 —— 空席位不该卡住这一步');
+
+  // 关键断言：轮到空席位时**不许挂倒计时**，且下一次 tick 就出牌。
+  // 一次 tick 不推进时钟，所以如果它靠的是超时，这个循环会原地不动
+  let picks = 0;
+  for (let i = 0; i < 200 && room.draft !== null; i++) {
+    const turn = currentTurn(room.draft);
+    if (turn === null) break;
+    const slot = room.seats.find((s) => s.seatId === turn.bidder.seatId);
+    if (slot !== undefined && slot.token === '' && slot.controller !== 'bot') {
+      assert.equal(
+        room.turnDeadline,
+        null,
+        `空席位 ${slot.seatId} 挂上了倒计时 —— 那 20 秒没有任何人会来应`,
+      );
+      const before = room.draft.awards.length + room.draft.passed.length;
+      room = tick(room, clock, timings).room; // 注意：**不推时钟**
+      const after = room.draft === null ? before + 1 : room.draft.awards.length + room.draft.passed.length;
+      assert.ok(after > before, '空席位应当在下一次 tick 里就出牌，而不是等超时');
+      picks++;
+      continue;
+    }
+    // 轮到真人：替他出一手，好让循环往下走
+    room = draftPick(room, room.seats[0]!.token, null, clock, timings);
+  }
+  assert.ok(picks > 0, '这个局面里应当至少轮到过一次空席位，否则这条测试等于没跑');
 });

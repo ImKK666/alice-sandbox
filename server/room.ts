@@ -483,13 +483,32 @@ export function stageGroup(
   };
 }
 
-/** 屏障是否凑齐：所有还在场的人类席位都提交了（机器人与破产席位不等） */
+/**
+ * 这个席位是**自动驾驶**的吗 —— 也就是「不需要任何人来应」。
+ *
+ * 两种情况，课堂上的含义完全不同，但对流程的要求一模一样：
+ *   · `controller === 'bot'` —— 有人坐过，掉线转了托管，或讲师手动转的
+ *   · `token === ''`         —— 从头到尾没人坐。**6 个席位来了 4 个学生是常态**
+ *
+ * ⚠️ 这个判断原来在三处各写了一遍，而**挑单那一处漏了后半句**：
+ *    `barrierMet` 与 `maybeStartSelection` 都写了 `|| token === ''`，
+ *    `openTurn` / `tick` 的挑单分支只看了 controller。于是空席位轮到时
+ *    会挂一个 20 秒倒计时，而永远没有人会来应它 ——
+ *    蛇形轮次制一格轮 3~5 次、20 个格，订货会会拖到几十分钟，
+ *    全班盯着一个根本不存在的队的倒计时。
+ *
+ *    抽成一个有名字的函数不是为了少写几个字，是为了**让下一个人没法只改其中两处**。
+ */
+function autopilot(slot: SeatSlot | undefined): boolean {
+  return slot === undefined || slot.controller === 'bot' || slot.token === '';
+}
+
+/** 屏障是否凑齐：所有还在场的人类席位都提交了（自动驾驶与破产席位不等） */
 export function barrierMet(room: Room): boolean {
   return !room.seats.some((s) => {
     const seat = room.state.seats.find((x) => x.id === s.seatId);
     if (seat?.bankrupt === true) return false;
-    if (s.controller === 'bot') return false;
-    if (s.token === '') return false; // 还没人坐的席位不等
+    if (autopilot(s)) return false;
     return !s.ready;
   });
 }
@@ -758,7 +777,7 @@ function maybeStartSelection(room: Room, clock: Clock, timings: Timings): Room {
   const waiting = room.seats.some((s) => {
     const seat = room.state.seats.find((x) => x.id === s.seatId);
     if (seat?.bankrupt === true) return false;
-    if (s.controller === 'bot' || s.token === '') return false;
+    if (autopilot(s)) return false;
     return s.adsSubmittedRound !== round;
   });
   if (waiting) return room;
@@ -781,8 +800,9 @@ function openTurn(room: Room, clock: Clock, timings: Timings): Room {
   const turn = currentTurn(room.draft);
   if (turn === null) return { ...room, turnDeadline: null };
   const slot = room.seats.find((s) => s.seatId === turn.bidder.seatId);
-  // 托管席位不需要倒计时 —— 它在下一次 tick 里立刻出牌
-  if (slot === undefined || slot.controller === 'bot') return { ...room, turnDeadline: null };
+  // 自动驾驶的席位不需要倒计时 —— 它在下一次 tick 里立刻出牌。
+  // **空席位也算自动驾驶**：给它挂 20 秒等于让全班等一个不存在的队
+  if (autopilot(slot)) return { ...room, turnDeadline: null };
   return { ...room, turnDeadline: timings.turnTimeoutMs > 0 ? deadlineIn(clock, timings.turnTimeoutMs) : null };
 }
 
@@ -899,7 +919,7 @@ export function tick(room: Room, clock: Clock, timings: Timings): { room: Room; 
     const turn = currentTurn(next.draft);
     if (turn !== null) {
       const slot = next.seats.find((s) => s.seatId === turn.bidder.seatId);
-      if (slot === undefined || slot.controller === 'bot') {
+      if (autopilot(slot)) {
         next = afterDraftStep({ ...next, draft: pickOne(next.draft, next.rules) }, clock, timings);
         changed = true;
       } else if (expired(clock, next.turnDeadline)) {
@@ -935,6 +955,13 @@ export function tick(room: Room, clock: Clock, timings: Timings): { room: Room; 
   return { room: next, changed };
 }
 
+/**
+ * 整个房间都是托管的吗 —— 用来判断「没有真人时要不要自己往前推」。
+ *
+ * ⚠️ 这里**故意不用 `autopilot()`**：一个谁都没进来过的空房间不该自己把六年打完。
+ *    `controller === 'bot'` 是讲师明确做过的选择，`token === ''` 只是「还没人来」。
+ *    两者在订货会里该同样处理（都不必等），在这里则必须分开。
+ */
 function allBots(room: Room): boolean {
   return room.seats.every((s) => s.controller === 'bot');
 }

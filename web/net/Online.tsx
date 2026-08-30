@@ -198,6 +198,7 @@ export function Online(props: OnlineProps): React.JSX.Element {
           <DraftPanel
             online={online}
             seatToken={props.seatToken}
+            roomCode={room.code}
             rules={props.rules}
             onChange={(next) => setOnline(next)}
           />
@@ -295,6 +296,7 @@ function SeatBar(props: { readonly room: NonNullable<OnlineState['room']>; reado
 function DraftPanel(props: {
   readonly online: OnlineState;
   readonly seatToken: string;
+  readonly roomCode: string;
   readonly rules: Rules;
   readonly onChange: (next: OnlineState) => void;
 }): React.JSX.Element {
@@ -399,12 +401,12 @@ function DraftPanel(props: {
           {T.meeting.passCellButton}
         </button>
         {props.online.hostToken !== '' && (
-          <button onClick={() => void hostCommand(props.online.hostToken, { kind: 'draftAutoFinish' })}>
+          <button onClick={() => void hostCommand(props.online.hostToken, props.roomCode, { kind: 'draftAutoFinish' })}>
             {T.net.host.autoFinishDraft}
           </button>
         )}
         <span className="spacer" style={{ flex: 1 }} />
-        <a href={standingsUrl(props.online.hostToken)} className="hint">
+        <a href={standingsUrl(props.online.hostToken, props.roomCode)} className="hint">
           {props.online.hostToken === '' ? '' : T.net.host.exportCsv}
         </a>
       </div>

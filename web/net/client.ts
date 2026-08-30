@@ -89,18 +89,33 @@ export async function draftPick(seatToken: string, orderId: number | null): Prom
   });
 }
 
-export async function hostCommand(hostToken: string, command: HostCommand): Promise<{ ok: boolean }> {
+/**
+ * 讲师命令。
+ *
+ * ⚠️ `roomCode` 是**必填的，不是可选的**。
+ *
+ * 这里原来只发 `{hostToken, command}` —— 服务端 `roomFor()` 拿不到房间码时
+ * 会回退到「注册表里的第一个房间」（那是 M5 单房间时代的省事写法）。
+ * 于是两个班同时上课时，讲师 B 在自己的控台上点冻结、点推进本组、
+ * **点讲师修正 +5W**，全部落在讲师 A 的班上 —— 而两边都不会报错。
+ *
+ * 做成必填参数而不是「记得传」：漏传是编译期错误，不是课堂上的一次事故。
+ */
+export async function hostCommand(hostToken: string, roomCode: string, command: HostCommand): Promise<{ ok: boolean }> {
   const res = await fetch('/api/host', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ hostToken, command }),
+    body: JSON.stringify({ hostToken, room: roomCode, command }),
   });
   return (await res.json()) as { ok: boolean };
 }
 
-/** 成绩导出：直接让浏览器下载，不经过 JS 拼字符串 —— BOM 由服务端写 */
-export function standingsUrl(hostToken: string): string {
-  return `/api/standings.csv?hostToken=${encodeURIComponent(hostToken)}`;
+/**
+ * 成绩导出：直接让浏览器下载，不经过 JS 拼字符串 —— BOM 由服务端写。
+ * 同 `hostCommand`，房间码必填 —— 否则导出的是隔壁班的成绩。
+ */
+export function standingsUrl(hostToken: string, roomCode: string): string {
+  return `/api/standings.csv?hostToken=${encodeURIComponent(hostToken)}&code=${encodeURIComponent(roomCode)}`;
 }
 
 /** 诊断包：日志 + 房间状态 + 环境信息。出了问题Alice 老师一键下载发给开发者（C.5） */

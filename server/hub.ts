@@ -123,12 +123,26 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
     // 直接拿它当课堂配置，别队的现金权益就全裸着 —— D5 的密封当场失效
     withOverrides(DEV_SESSION, { disclosure: 'ranksOnly', devChecks: false, ...opts.session, ...over });
 
+  /**
+   * ⚠️ **每个房间自己一个时钟。**
+   *
+   * M5 是单房间，这里原来写的是 `clock: over.clock ?? clock` —— 全服务器共用一个。
+   * M6 加了多房间（R-43）时这一行没跟着改，后果是
+   * **讲师 A 冻结自己那节课，会把隔壁讲师 B 的课一起冻住**：
+   * 冻结实现成「时钟暂停」（R-37），而暂停的是那个共用的时钟。
+   * 现象在两个班同时上课时才出现，本机开一个房间永远看不见。
+   *
+   * 显式注入时仍然共用 —— 测试要用**一个**手动时钟驱动全场，那是它想要的语义。
+   * 不注入（生产路径：`server/index.ts` 不传 clock）就一房一个 systemClock。
+   */
+  const injectedClock = (over: Partial<ServeOptions>): Clock | undefined => over.clock ?? opts.clock;
+
   const runtimeOf = (names: readonly string[], over: Partial<ServeOptions> & { session?: Partial<Session>; owner?: string } = {}): RoomRuntime =>
     registry.create({
       rules,
       session: baseSession({ teamCount: names.length, ...over.session }),
       seatNames: names,
-      clock: over.clock ?? clock,
+      ...(injectedClock(over) === undefined ? {} : { clock: injectedClock(over) as Clock }),
       ...(over.code === undefined ? (opts.code === undefined ? {} : { code: opts.code }) : { code: over.code }),
       ...(over.groupTimeoutMs === undefined
         ? opts.groupTimeoutMs === undefined

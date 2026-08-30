@@ -29,7 +29,7 @@ import type { AnimationSettings } from '../board/animate.ts';
 import { MoneyInput } from '../components/MoneyInput.tsx';
 import { formatW } from '../components/money.ts';
 import { DISCLOSURE_NAMES, REPORT_MODE_NAMES, T } from '../i18n/text.ts';
-import type { PendingJoinInfo, RoomInfo } from '../../server/protocol.ts';
+import type { HostCommand, PendingJoinInfo, RoomInfo } from '../../server/protocol.ts';
 import { copyText, diagnosticsUrl, hostCommand, standingsUrl } from './client.ts';
 
 export type HostPanelProps = {
@@ -49,7 +49,7 @@ export type HostPanelProps = {
 function PendingRow(props: {
   readonly pending: PendingJoinInfo;
   readonly room: RoomInfo;
-  readonly cmd: (c: Parameters<typeof hostCommand>[1]) => void;
+  readonly cmd: (c: HostCommand) => void;
 }): React.JSX.Element {
   const { pending, room, cmd } = props;
   const free = room.seats.filter((s) => !s.online || s.seatId === pending.seatId);
@@ -102,7 +102,9 @@ export function HostPanel({ hostToken, room, animation, onAnimation }: HostPanel
   const [note, setNote] = useState('');
   const [archived, setArchived] = useState<boolean | null>(null);
   const [copied, setCopied] = useState(false);
-  const cmd = (c: Parameters<typeof hostCommand>[1]): void => void hostCommand(hostToken, c);
+  // 房间码由这个闭包兜住 —— 每个调用点都记得传，早晚有一个忘了，
+  // 而忘了的后果是那一下落在隔壁班身上（见 client.ts 的 hostCommand）
+  const cmd = (c: HostCommand): void => void hostCommand(hostToken, room.code, c);
 
   // 「还在等谁」。托管席位不算 —— RuleBot 是现推现填的，永远不会让全班等
   const waiting = room.seats.filter((s) => s.controller !== 'bot' && !s.ready && !s.bankrupt).map((s) => s.name);
@@ -216,12 +218,12 @@ export function HostPanel({ hostToken, room, animation, onAnimation }: HostPanel
           {/* 存档下课。**只有年末结账后才行** —— 停在季度中途，下节课谁都接不回去（07 §R4） */}
           <button
             onClick={() => {
-              void hostCommand(hostToken, { kind: 'archive' }).then((r) => setArchived(r.ok));
+              void hostCommand(hostToken, room.code, { kind: 'archive' }).then((r) => setArchived(r.ok));
             }}
           >
             {T.net.archive}
           </button>
-          <a href={standingsUrl(hostToken)}>{T.net.host.exportCsv}</a>
+          <a href={standingsUrl(hostToken, room.code)}>{T.net.host.exportCsv}</a>
           <a href={`/projector?code=${room.code}`} target="_blank" rel="noreferrer">
             {T.net.projectorTitle}
           </a>

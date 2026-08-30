@@ -414,3 +414,49 @@ test('诊断包含房间状态与最近的拒绝原因，且要讲师身份', as
     await hub.close();
   }
 });
+
+test('★ 两个房间各有各的时钟 —— 冻结一节课不该把隔壁那节也冻住', async () => {
+  // M5 是单房间，hub 里写的是「全服务器共用一个时钟」。M6 加了多房间（R-43）
+  // 时这一行没跟着改，于是讲师 A 点冻结，讲师 B 那个班的屏幕也一起黑 ——
+  // 冻结实现成「时钟暂停」（R-37），而暂停的是那个共用的时钟。
+  //
+  // ⚠️ 这条**不能注入 manualClock**：注入时按语义就是共用一个（测试要驱动全场），
+  //    而这里要验的恰恰是「不注入时每个房间自己一个」，也就是生产路径。
+  const hub = await serve({ port: 0, staticRoot: null, dataDir: null, tickMs: 0, hostPassword: 'secret' });
+  try {
+    const login = (await (await post(hub.url(), '/api/host/login', { password: 'secret' })).json()) as LoginResponse;
+    assert.ok(login.ok);
+    const token = login.token;
+
+    const mk = async (seed: string): Promise<string> => {
+      const r = (await (await post(hub.url(), '/api/host/rooms', { teams: 2, seed, hostToken: token })).json()) as {
+        ok: boolean;
+        code?: string;
+      };
+      assert.ok(r.ok && r.code !== undefined);
+      return r.code;
+    };
+    const a = await mk('班甲');
+    const b = await mk('班乙');
+    assert.notEqual(a, b);
+
+    const frozen = async (code: string): Promise<boolean> => {
+      const res = await fetch(`${hub.url()}/api/room?code=${code}`);
+      const body = (await res.json()) as { room: { frozen: boolean } };
+      return body.room.frozen;
+    };
+
+    assert.equal(await frozen(a), false);
+    assert.equal(await frozen(b), false);
+
+    await post(hub.url(), '/api/host', { hostToken: token, room: a, command: { kind: 'freeze' } });
+    assert.equal(await frozen(a), true, '自己那节课该冻住');
+    assert.equal(await frozen(b), false, '隔壁那节课被一起冻了 —— 两个班共用了一个时钟');
+
+    await post(hub.url(), '/api/host', { hostToken: token, room: a, command: { kind: 'thaw' } });
+    assert.equal(await frozen(a), false);
+    assert.equal(await frozen(b), false);
+  } finally {
+    await hub.close();
+  }
+});
