@@ -365,6 +365,99 @@ export const T = {
     },
   },
 
+  /**
+   * 年末复盘卡（M8）。
+   *
+   * D3 验收标准第 2 条要的是「学生**说得出**自己为什么亏钱」—— 说得出，就得有话可说。
+   * 所以这一节的句子刻意写成「陈述事实 + 给出数字」，**不写建议**：
+   * 「你接了 8 张只交了 5 张」是复盘的起点；「你应该建第三条线」是替学生把课上完了，
+   * 而那一步恰恰是这门课唯一要他自己走的。
+   *
+   * 每条诊断都同时带符号和数字（`severityMark`），理由同报表的判错标记（R6）：
+   * 复盘卡是要**打印发下去**的，黑白纸上颜色不存在。
+   */
+  review: {
+    title: '复盘卡',
+    heading: (seat: string, year: number) => `${seat} · 第 ${year} 年复盘`,
+    inProgress: '进行中',
+    inProgressHint: '本年尚未结账 —— 所得税还没计提，下面的数字会随后面几步继续变',
+    closed: '已结账',
+    print: '打印复盘卡',
+    printHint: '一队一张，发下去当复盘课的底稿',
+    noData: '这一年还没有任何流水',
+    yearPicker: '复盘年度',
+    sourceNote: '这张卡上的每个数字都来自科目流水本身，没有第二份计算',
+
+    promise: {
+      title: '年初押下去的',
+      note: '实体沙盘里年初第 2 步是「在白纸上做预算」（S198），系统里不存那张白纸 ——'
+        + '这里列的是你**真金白银押下去**的三笔：接单等于承诺交货，广告费和长贷已经花掉和借到。',
+      orders: '接单承诺收入',
+      ordersCount: (n: number) => `${n} 张`,
+      ad: '广告费',
+      longLoan: '本年借入长贷',
+      openingCash: '年初现金',
+      openingEquity: '年初权益',
+    },
+
+    result: {
+      title: '年末拿回来的',
+      delivered: '已交付',
+      missed: '没交出去',
+      closingCash: '年末现金',
+      closingEquity: '年末权益',
+      netProfit: '年度净利',
+    },
+
+    bridge: {
+      title: '利润桥 —— 接的单在哪一层漏掉的',
+      note: '前两行是三张报表上没有的：没交出去的订单进不了利润表，'
+        + '于是「我明明接了很多单」这个疑问在报表里查不到答案。',
+      promised: '年初接单总额',
+      notDelivered: '没交出去的',
+      otherRevenue: '其他收入差额',
+    },
+
+    cash: {
+      title: '现金桥 —— 钱去哪了',
+      note: '按净额从大到小排，先看最大的那个口子。',
+      column: { account: '科目', in: '流入', out: '流出', net: '净额', count: '笔数' },
+      inTotal: '流入合计',
+      outTotal: '流出合计',
+      lowPoint: '全年现金最低点',
+      // ⚠️ 时点传的是**算好的字符串**（「年初」「Q2」「年末」）不是季号：
+      //    年初与年末阶段的 quarter 是 0，写成「第 ${q} 季」会渲出「第 0 季」，
+      //    而最低点十有八九就落在年末那五步里
+      lowPointAt: (when: string, step: number) => `${when} · 第 ${step} 步`,
+      lowPointNote: '报表上看不到这个数 —— 资产负债表只有年末那一列。'
+        + '而破产是现金问题不是利润问题：年末好看，不代表年中付得出钱。',
+    },
+
+    findings: {
+      title: '这一年发生了什么',
+      severityMark: { good: '✓', warn: '!', bad: '✗' } as { readonly [k: string]: string },
+      noOrders: () => '这一年一张订单都没接 —— 没有收入，但固定开销照付',
+      ordersAllDone: (n: number, amount: string) => `接了 ${n} 张单共 ${amount}W，全部交出去了`,
+      ordersMissed: (taken: number, takenW: string, missed: number, missedW: string, share: number) =>
+        `接了 ${taken} 张单共 ${takenW}W，其中 ${missed} 张没交出去（${missedW}W，占 ${share}%）：`
+        + '这部分既没有收入，还要按订单总价缴违约罚款',
+      grossNegative: (gross: string) => `毛利 ${gross}W —— 交出去的货本身就不赚钱，交得越多亏得越多`,
+      fixedHeavy: (gross: string, overhead: string, dep: string, share: number) =>
+        `毛利 ${gross}W，综合费用 ${overhead}W 加折旧 ${dep}W 就吃掉了其中 ${share}%：`
+        + '这两笔交不交货都要付',
+      fixedNoGross: (overhead: string, dep: string, total: string) =>
+        `这一年没有毛利，综合费用 ${overhead}W 加折旧 ${dep}W 共 ${total}W 照样得付`
+        + ' —— 固定开销不看你交没交货',
+      financialHeavy: (financial: string, gross: string, share: number) =>
+        `利息与贴息 ${financial}W，占毛利 ${gross}W 的 ${share}% —— 借来的钱在替谁赚钱`,
+      cashNegative: (low: string, when: string, steps: number) =>
+        `全年现金最低到 ${low}W（${when}），有 ${steps} 笔之后账上是负的`,
+      cashThin: (low: string, when: string, quarterly: string) =>
+        `最紧张的时候现金只剩 ${low}W（${when}），还不够一个季度的固定开销 ${quarterly}W`,
+      cashLow: (low: string, when: string) => `最紧张的时候现金还剩 ${low}W（${when}）`,
+    },
+  },
+
   instructor: {
     title: '讲师控台',
     open: '讲师控台',
@@ -563,6 +656,9 @@ export const T = {
       ALREADY_READY: '这一组你已经交过了',
     },
 
+    retry: '重新连接',
+    lostHint: '先刷新一次；还是连不上就叫讲师。'
+      + '课堂保险在讲师那台笔记本上 —— 服务器起不来时，他可以退回单机热座把课上完（07 §网络挂了）',
     projectorHint: '打开网址 → 输房间码 → 选自己的队',
     projectorTitle: '投影屏',
     login: '讲师登录',
@@ -608,6 +704,27 @@ export const T = {
       approve: '放行',
       reject: '拒绝',
       pending: '待放行',
+
+      /**
+       * 控台的信息层级（M8）。
+       *
+       * 原来五张卡权重完全一样，可它们的使用频率差两个数量级：
+       * 冻结是**每分钟**可能要按的，局配置是**开课前配一次**的，
+       * 上帝模式是**整节课可能一次都不用、用错了会改学生账本**的。
+       * 排在一起等于让老师每次都在一堆按钮里找那一个。
+       */
+      sectionNow: '现在',
+      sectionSeats: '各队状态',
+      sectionTools: '课堂用品',
+      sectionConfig: '开课前配一次',
+      sectionDanger: '危险操作',
+      sectionDangerHint: '这一栏会改学生的账本，且学生看得见。不确定就别点',
+      nobodyWaiting: '各队都交了，可以推进',
+      waitingCount: (n: number, names: readonly string[]) => `还等 ${n} 队：${names.join('、')}`,
+      notPlaying: '还没开课 —— 点「开课」把全班放进第一年年初',
+      copyCode: '复制房间码',
+      copied: '已复制',
+      seatsEmpty: '这个房间还没有席位',
       toBot: '转托管',
       toHuman: '交还学生',
       roleAcl: '按五角色分权（D15：默认关，Alice 老师上课不分角色）',

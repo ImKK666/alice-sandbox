@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // tools/check-web-discipline.mjs —— 界面层与分层边界的机器检查
 //
-// 管八条。前两条就是 **M3 验收第 6 条**，后三条是 M5 加的：
+// 管九条。前两条就是 **M3 验收第 6 条**，⑤~⑧ 是 M5 加的，⑨ 是 M8 加的：
 //
 //   ① `web/` 不 import 任何 `node:` 模块
 //   ② `engine/` 不 import 任何 React
@@ -11,6 +11,7 @@
 //   ⑥ `server/protocol.ts` 不 import `node:`（它被界面也 import，要能进浏览器打包）
 //   ⑦ 服务端只有 `clock.ts` 读系统时钟、只有 `ids.ts` 读随机源
 //   ⑧ 联机客户端 `web/net/` 不 import 任何能改状态的东西（M5 验收第 1 条的结构性保证）
+//   ⑨ 色值只准出现在 `web/styles.css` 的 `:root` 主题层里（M8 第一项交付）
 //
 // ---------------------------------------------------------------------------
 // 第 ⑦ 条：为什么系统时钟只准有一个入口
@@ -220,6 +221,46 @@ function stripComments(src) {
 const problems = [];
 let scanned = 0;
 
+// ------------------------------------------------- ⑨ 颜色只准出现在主题层里（M8）
+//
+// M8 的第一项交付是「CSS 变量主题层」。但「有一个 :root 块」不等于「有主题层」——
+// 只要还有四十处写死的 `#4c9a5f`，改配色就仍然是一次全文搜索加人肉核对，
+// 而漏掉的那一处**不会报错**，只会在投影仪上比旁边浅一点点。
+//
+// 所以这条和 D8 的文案表纪律是同一条，只是把「中文」换成「颜色」：
+// **颜色在登记表里各出现一次，别处一律引用。**
+//
+// 只扫 `web/styles.css`。另外四个地方有各自的理由不受管（见该文件头部注释）：
+// print.css 是纸和墨、check.html 不依赖构建、index.html 要在 bundle 之前有样式、
+// icon.svg 压根不经过 CSS。
+{
+  const rel = 'web/styles.css';
+  const src = readFileSync(rel, 'utf8');
+  scanned++;
+  // 注释里当然可以写色值（比如解释「这个绿是抄实体盘的」），先抹掉
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
+
+  // :root 块的范围。花括号在 CSS 里不嵌套（本文件没有 @media 包着 :root 的写法）
+  const start = code.indexOf(':root');
+  const end = start < 0 ? -1 : code.indexOf('}', start);
+  const lineOf = (index) => code.slice(0, index).split('\n').length;
+  const rootFrom = start < 0 ? 0 : lineOf(start);
+  const rootTo = end < 0 ? 0 : lineOf(end);
+
+  code.split('\n').forEach((line, idx) => {
+    const no = idx + 1;
+    if (no >= rootFrom && no <= rootTo) return; // 登记表本身
+    // `:` 之后才算声明值 —— 这样 `#root { … }` 这类 id 选择器不会被误判成颜色
+    if (/:[^;{}]*#[0-9a-fA-F]{3,8}\b/.test(line)) {
+      problems.push(
+        `${rel}:${no}  色值只准写在 :root 的主题层里，别处一律 var(--…)（M8 第一项交付）\n`
+          + `      漏掉一处不会报错，只会在投影仪上比旁边浅一点点 —— 那是最没人愿意去查的一类问题\n`
+          + `      ${line.trim()}`,
+      );
+    }
+  });
+}
+
 // ---------------------------------------------------------------- ① web 不碰 node:
 for (const file of walk('web', ['.ts', '.tsx']).sort()) {
   const rel = relative('.', file);
@@ -336,5 +377,5 @@ if (problems.length > 0) {
 }
 console.log(
   `✓ 分层纪律检查通过（${scanned} 个文件：web 不碰 node: · engine 不碰 React · server 不碰 web · `
-    + `中文只在四张登记表里 · 动画层与联机客户端都改不了状态 · 系统时钟只有一个入口）`,
+    + `中文只在四张登记表里 · 色值只在主题层里 · 动画层与联机客户端都改不了状态 · 系统时钟只有一个入口）`,
 );

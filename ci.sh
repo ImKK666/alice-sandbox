@@ -30,7 +30,7 @@ echo "✓ 服务端 tsc 通过（lib 无 dom：服务端碰不到 window）"
 ./node_modules/.bin/tsc --noEmit -p tsconfig.build.json
 echo "✓ 界面测试与构建脚本 tsc 通过"
 
-step "3/11  分层纪律（禁用 API / 小数字面量 / node: 与 npm 依赖 / React / 硬编码中文 / 系统时钟）"
+step "3/11  分层纪律（禁用 API / 小数字面量 / node: 与 npm 依赖 / React / 硬编码中文 / 硬编码色值 / 系统时钟）"
 node tools/check-engine-discipline.mjs
 node tools/check-web-discipline.mjs
 

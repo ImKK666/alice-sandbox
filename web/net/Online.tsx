@@ -24,6 +24,7 @@ import { formatW } from '../components/money.ts';
 import { MoneyInput } from '../components/MoneyInput.tsx';
 import { T, MARKET_NAMES, PRODUCT_NAMES } from '../i18n/text.ts';
 import { Reports } from '../reports/Reports.tsx';
+import { ReviewCard } from '../reports/ReviewCard.tsx';
 import { Wizard } from '../wizard/Wizard.tsx';
 import { draftPick, hostCommand, openStream, standingsUrl, submitAds, submitQueue, type NetStatus } from './client.ts';
 import {
@@ -49,7 +50,11 @@ export type OnlineProps = {
   readonly onLeave: () => void;
 };
 
-type Tab = 'wizard' | 'reports' | 'board' | 'host';
+/**
+ * 复盘卡在联机下同样可用：它只读**自己的**科目流水（`ClientView.log` 本来就只有自己的），
+ * 所以不需要服务端多下发一个字节，也不会泄漏别队的任何东西。
+ */
+type Tab = 'wizard' | 'reports' | 'review' | 'board' | 'host';
 
 export function Online(props: OnlineProps): React.JSX.Element {
   const [online, setOnline] = useState<OnlineState>(() => emptyOnline(props.seatId, props.seatToken, props.hostToken));
@@ -71,10 +76,24 @@ export function Online(props: OnlineProps): React.JSX.Element {
   const room = online.room;
 
   if (hs === null || room === null) {
+    // 错误态要说「接下来怎么办」，不能只说「连不上」（M8 的空状态/错误态文案）。
+    // 课堂上「连不上服务器」这五个字会让老师停在那里等 —— 而正确动作是刷新，
+    // 再不行就退回单机热座，那是 07 号文档给的那张保险，得有人告诉他还有这张牌
     return (
       <div className="main">
-        <div className="card" style={{ maxWidth: '480px', margin: '80px auto' }}>
+        <div className="card" style={{ maxWidth: '520px', margin: '80px auto' }}>
           <h3>{T.net.status[status]}</h3>
+          {status === 'lost' && (
+            <>
+              <p className="hint">{T.net.lostHint}</p>
+              <div className="row">
+                <button className="primary" onClick={() => location.reload()}>
+                  {T.net.retry}
+                </button>
+                <button onClick={props.onLeave}>{T.net.changeIdentity}</button>
+              </div>
+            </>
+          )}
         </div>
       </div>
     );
@@ -135,19 +154,21 @@ export function Online(props: OnlineProps): React.JSX.Element {
       {room.frozen && <FrozenOverlay />}
 
       <div className="tabs no-print">
-        {(['wizard', 'reports', 'board', ...(props.hostToken === '' ? [] : (['host'] as const))] as readonly Tab[]).map(
-          (t) => (
-            <button key={t} aria-selected={tab === t} onClick={() => setTab(t)}>
-              {t === 'wizard'
-                ? (room.group?.title ?? T.hud.yearStart)
-                : t === 'reports'
-                  ? T.reports.title
+        {(
+          ['wizard', 'reports', 'review', 'board', ...(props.hostToken === '' ? [] : (['host'] as const))] as readonly Tab[]
+        ).map((t) => (
+          <button key={t} aria-selected={tab === t} onClick={() => setTab(t)}>
+            {t === 'wizard'
+              ? (room.group?.title ?? T.hud.yearStart)
+              : t === 'reports'
+                ? T.reports.title
+                : t === 'review'
+                  ? T.review.title
                   : t === 'board'
                     ? T.board.title
                     : T.net.host.title}
-            </button>
-          ),
-        )}
+          </button>
+        ))}
         <span className="spacer" style={{ flex: 1 }} />
         <SeatBar room={room} me={props.seatId} />
       </div>
@@ -204,6 +225,7 @@ export function Online(props: OnlineProps): React.JSX.Element {
             {tab === 'reports' && (
               <Reports game={hs.game} rules={props.rules} seat={seat} mode={props.session.reportMode} />
             )}
+            {tab === 'review' && <ReviewCard game={hs.game} rules={props.rules} seat={seat} />}
             {tab === 'board' && (
               <Board
                 seat={seat}

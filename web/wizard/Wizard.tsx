@@ -107,7 +107,7 @@ export function Wizard({ hs, setHs, onSubmitGroup, onSkipGroup, submitted, submi
         <div className="card">
           <h3>{T.wizard.decisions}</h3>
           {group.decisionSteps.length === 0 ? (
-            <p className="hint">{T.wizard.noDecisions}</p>
+            <div className="empty-state">{T.wizard.noDecisions}</div>
           ) : (
             <div className="steplist">
               {group.decisionSteps.map((m) => (

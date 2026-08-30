@@ -21,6 +21,8 @@ import { createServer } from 'vite';
 // 跨图传数据没有任何影响 —— 这本身也是 D8「零依赖纯函数」的一个副产品。
 import { RULES } from '../engine/rules.ts';
 import { DEV_SESSION, withOverrides } from '../engine/session.ts';
+import { playGame } from '../engine/runner.ts';
+import { createRuleBot } from '../engine/seats/rule-bot.ts';
 import { createHotSeat, focusOf, submitGroup } from '../web/state/hotseat.ts';
 import { DEFAULT_ANIMATION } from '../web/board/animate.ts';
 
@@ -94,6 +96,25 @@ try {
   ok(
     'Reports · 全手填判错档',
     renderToString(h(Reports, { game: hs.game, rules: RULES, seat, mode: 'manual' })),
+  );
+
+  // 复盘卡（M8）。渲**两种**状态，因为它们走的是两条不同的分支：
+  //   · 打了几个季度的第一年 —— 未结账，卡上标「进行中」，很多科目还是空的
+  //   · 跑完的六年整局      —— 多年份选择器、违约订单、现金转负的诊断全都真的出现
+  // 只渲前者等于只测了半张卡。
+  const { ReviewCard } = await server.ssrLoadModule('/reports/ReviewCard.tsx');
+  ok('ReviewCard · 第一年进行中', renderToString(h(ReviewCard, { game: hs.game, rules: RULES, seat })));
+
+  const finished = playGame(
+    RULES,
+    withOverrides(DEV_SESSION, { seed: '复盘卡', teamCount: 3 }),
+    ['甲队', '乙队', '丙队'].map((n) => createRuleBot(n)),
+    ['甲队', '乙队', '丙队'],
+  );
+  const finishedSeat = finished.state.seats[0];
+  ok(
+    'ReviewCard · 六年整局（含违约与现金转负）',
+    renderToString(h(ReviewCard, { game: finished.state, rules: RULES, seat: finishedSeat })),
   );
   ok('InstructorConsole', renderToString(h(InstructorConsole, { hs, setHs: noop })));
   // 订货会要渲第 3 年：第一年根本没有订货会，第二年也只解锁本地+区域两个市场，

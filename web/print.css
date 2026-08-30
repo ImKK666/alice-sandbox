@@ -34,8 +34,20 @@
   .app, .main, .card { padding: 0; margin: 0; border: none; background: #fff; }
   .cols { display: block; }
 
+  /* M8 验收第 2 条：「**宋体 9~10pt**，跨页表头重复，判错标记在黑白打印下仍可辨」。
+   *
+   * 屏幕上用黑体（微软雅黑）是为了小字清晰；纸上换宋体不是审美偏好 ——
+   * 中文财务报表印出来就是宋体，学生手边那份实体表格也是宋体，
+   * 两张纸摆在一起对不上号，「照着填」这件事就多了一层摩擦。
+   *
+   * ⚠️ 只有正文换。**金额列继续走 --font-money** —— 宋体不含 OpenType tnum 特性表，
+   *    跟着换过去，整列数字当场不对齐，而这正是 R5 反复交代过的那个无声失败。 */
+  .print-root { font-family: var(--font-print-text); font-size: 10pt; }
+  .print-root table { font-size: 9pt; }
   .print-root h1 { font-size: 14pt; margin-bottom: 4mm; }
   .print-root h2 { font-size: 12pt; margin: 4mm 0 2mm; }
+  /* 页眉信息（队名 / 年度）在每一页都要有，否则六张纸散在桌上分不清是谁的 */
+  .print-root .hint { font-size: 8pt; color: #333; }
 
   table { width: 100%; page-break-inside: auto; }
 
@@ -49,9 +61,10 @@
   th, td { border: 1px solid #999; padding: 1mm 2mm; }
   thead th { background: #eee; }
 
-  /* 金额列在纸上同样要求数字等宽 —— 字体栈见 styles.css 的 --font-money */
-  td.money, th.money, .money-text {
-    font-family: Consolas, ui-monospace, "Microsoft YaHei", sans-serif;
+  /* 金额列在纸上同样要求数字等宽 —— 字体栈见 styles.css 的 --font-money。
+     这一条必须排在 `.print-root { font-family: 宋体 }` **之后**，否则正文那条会盖掉它 */
+  td.money, th.money, .money-text, input.money {
+    font-family: var(--font-money);
     font-variant-numeric: tabular-nums;
     text-align: right;
   }
@@ -63,4 +76,36 @@
   /* 每张报表独占一页起 */
   .print-page { break-before: page; page-break-before: always; }
   .print-page:first-of-type { break-before: auto; page-break-before: auto; }
+
+  /* ------------------------------------------------------------ 复盘卡（M8）
+   *
+   * 复盘卡比报表更依赖打印：它是**发到每个学生手上**的复盘底稿，不是屏幕上看一眼的东西。
+   * 所以这里的重点全在「黑白纸上还读得出轻重」：
+   * 诊断的严重程度靠**左边框粗细**表达，颜色掉了照样分得出哪条最狠（同 R6 的判错标记）。 */
+  .review-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 6mm; }
+  .review-cols > .card { break-inside: avoid; page-break-inside: avoid; }
+
+  .finding {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    background: #fff;
+    border: none;
+    border-left-style: solid;
+    border-left-color: #000;
+    padding: 1mm 3mm;
+    margin-bottom: 1.5mm;
+  }
+  .finding.bad { border-left-width: 4pt; }
+  .finding.warn { border-left-width: 2pt; }
+  .finding.good { border-left-width: 0.6pt; }
+
+  .lowpoint {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    background: #fff;
+    border: 1pt solid #000;
+    border-left-width: 3pt;
+  }
+
+  table.bridge tr.subtotal > td { border-top: 1pt solid #000; font-weight: 600; }
 }

@@ -14,6 +14,10 @@
       .sample { font-size: 22px; border: 1px solid #ddd; padding: 12px; margin: 8px 0; }
       .tnum { font-family: Consolas, ui-monospace, "Microsoft YaHei", sans-serif; font-variant-numeric: tabular-nums; }
       .cjk { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; }
+      /* 打印用的宋体样张（M8 验收第 2 条：三张报表「宋体 9~10pt」）。
+         字号刻意就写 10pt —— 这一块是拿来**打印出来看**的，不是在屏幕上看的。 */
+      .songti { font-family: SimSun, "宋体", "Songti SC", serif; font-size: 10pt; line-height: 1.7; }
+      .songti td, .songti th { font-size: 9pt; }
       /* IE 兼容模式的大字提示（M6 验收第 7 条）。
          关键在于它是**纯 HTML 默认可见**的：IE 什么脚本都不用跑就能看到这段字。
          隐藏它的那行脚本写成 `type="module"` —— **IE 完全忽略 module 脚本**，
@@ -56,6 +60,21 @@
     <p>上面四行的每一位数字必须严格上下对齐。不齐说明这台机器上 tabular-nums 没生效——
       检查金额列的字体栈有没有把带 tnum 的西文字体放在中文字体<b>前面</b>。</p>
 
+    <h2>报表打印样张（Ctrl+P 出一张纸再看）</h2>
+    <p>M8 验收第 2 条要的是<b>纸上的效果</b>：宋体 9~10pt、金额列每一位对齐、跨页表头重复。
+      在这台机器上按 Ctrl+P，把下面这张表打出来（或存成 PDF）对照看。</p>
+    <div class="songti">
+      <table>
+        <tr><th>项目</th><th class="tnum">金额（W）</th><th>判定</th></tr>
+        <tr><td>销售收入</td><td class="tnum">1,234</td><td>—</td></tr>
+        <tr><td>设备维护费</td><td class="tnum">11</td><td>—</td></tr>
+        <tr><td>财务费用（利息与贴息）</td><td class="tnum">8</td><td>✓</td></tr>
+        <tr><td>年度净利润</td><td class="tnum">−56</td><td>✗ 差 +3</td></tr>
+      </table>
+      <p>正文这一段是宋体 10pt，表格里是 9pt。金额列即使在宋体正文里也必须是等宽数字——
+        因为它走的是另一条字体栈（Consolas 在前），这正是 R5 那条纪律。</p>
+    </div>
+
     <script>
       var rows = [];
       function add(name, value, ok) {
@@ -84,8 +103,42 @@
       add('ES modules', 'noModule' in document.createElement('script') ? '支持' : '不支持', 'noModule' in document.createElement('script'));
 
       var canDownload = 'download' in document.createElement('a');
-      add('<a download> 导出', canDownload ? '支持' : '不支持', canDownload);
+      add('&lt;a download&gt; 导出', canDownload ? '支持' : '不支持', canDownload);
       add('secure context', window.isSecureContext ? '是' : '否（http 明文，剪贴板 API 不可用）', null);
+
+      // ---- 字体在不在（M8 验收第 2 条）
+      //
+      // 三条字体栈里排在最前面的那个字体如果这台机器上没有，页面**不会报错**，
+      // 只会悄悄回退到下一个 —— 于是「宋体 9~10pt」变成了黑体，
+      // 「金额列等宽」变成了不等宽。这类失败在 Mac 上测不出来，只能在机房这台机器上问一句。
+      //
+      // 做法：拿一个肯定不存在的字体量一次文字宽度当基准，再用目标字体量一次。
+      // 宽度不同 = 目标字体真的被用上了。
+      function hasFont(name) {
+        try {
+          var ctx = document.createElement('canvas').getContext('2d');
+          var probe = '企业经营模拟沙盘0123456789';
+          ctx.font = '32px "NoSuchFontZZZ"';
+          var base = ctx.measureText(probe).width;
+          ctx.font = '32px "' + name + '", "NoSuchFontZZZ"';
+          return ctx.measureText(probe).width !== base;
+        } catch (e) {
+          return null;
+        }
+      }
+      var fonts = [
+        ['微软雅黑（界面正文）', 'Microsoft YaHei'],
+        ['宋体（报表打印）', 'SimSun'],
+        ['Consolas（金额列等宽）', 'Consolas'],
+      ];
+      for (var i = 0; i < fonts.length; i++) {
+        var got = hasFont(fonts[i][1]);
+        add(
+          '字体 · ' + fonts[i][0],
+          got === null ? '测不出来' : got ? '已安装' : '没有——会静默回退到下一个',
+          got
+        );
+      }
 
       document.getElementById('report').innerHTML =
         '<tr><th>项目</th><th>值</th><th>判定</th></tr>' + rows.join('');

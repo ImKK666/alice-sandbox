@@ -1,20 +1,42 @@
 /* web/styles.css —— 界面层的全部样式
  *
- * D3 定的是「界面全程先用最朴素的表格」，所以这里没有设计系统、没有主题、没有组件库，
- * 只有一份大约两百行的 CSS。M8 统一美化时改这一份即可。
+ * D3 定的是「界面全程先用最朴素的表格」。M8 是那句话的第二阶段：**统一美化**。
+ * 但这里做的不是加装饰，是把散在四百行里的颜色收进一张表 ——
+ *
+ *     ★ 十六进制颜色只准出现在下面这个 `:root` 块里。
+ *       `tools/check-web-discipline.mjs` 第 ⑨ 条按这条扫本文件。
+ *
+ * 理由与 D8 的文案表纪律一模一样，只是把「中文」换成「颜色」：
+ * 一个颜色在四处各写一遍，改配色时必然漏掉一处，而漏掉的那一处**不会报错**，
+ * 只会在投影仪上比别的格子浅一点点 —— 那是最难被发现、也最没人愿意去查的一类问题。
  *
  * D10 定死教室设备是笔记本 / 机房台式机，最小宽度 1440，**不做响应式**。
+ *
+ * ---------------------------------------------------------------------------
+ * 不受这条纪律管的四个地方，各有各的理由：
+ *
+ *   · `print.css`   —— 纸和墨不是主题。黑白打印机上只有黑与白，跟着换肤反而会坏事
+ *   · `check.html`  —— 「不依赖 React 与构建」是它存在的全部理由，带去机房开的那一页
+ *   · `index.html`  —— IE 提示必须在 bundle 加载**之前**就有样式，否则先闪一屏白
+ *   · `icon.svg` / `manifest` —— 系统级资源，压根不经过 CSS
  */
 
 :root {
+  /* ------------------------------------------------------------ 墨与纸 */
   --ink: #1a1a1a;
   --ink-soft: #5a5a5a;
   --ink-faint: #8a8a8a;
+  /* 深底上的字。与 --paper 数值相同但语义相反，所以分成两个名字 ——
+     换主题时「纸」可能变成米色，而「深底上的字」还得是白的 */
+  --ink-inverse: #ffffff;
+  --ink-inverse-soft: #bbbbbb;
   --line: #d4d4d4;
   --line-soft: #ececec;
   --paper: #ffffff;
   --paper-tint: #f7f7f5;
+  --row-hover: #fafafa;
   --accent: #1f5c8b;
+  --accent-deep: #17456a;
   --accent-soft: #e8f0f6;
   --good: #0a7d28;
   --good-soft: #e8f5ea;
@@ -24,6 +46,87 @@
   --warn-soft: #fdf4e0;
   --auto: #6a4c93;
   --auto-soft: #f1ecf7;
+  --bankrupt-ink: #aa3333;
+  --bankrupt-soft: #fde8e8;
+
+  /* ------------------------------------------------------------ 圆角与投影 */
+  --r-sm: 3px;
+  --r-md: 4px;
+  --r-lg: 6px;
+  --shadow-chip: 0 2px 6px rgba(0, 0, 0, 0.22);
+  --shadow-chip-strong: 0 2px 6px rgba(0, 0, 0, 0.27);
+  --shadow-inset: inset 0 2px 0 rgba(0, 0, 0, 0.13);
+  --scrim: rgba(26, 26, 26, 0.8);
+  --frozen-scrim: rgba(17, 24, 28, 0.86);
+
+  /* ------------------------------------------------------------ 实体盘的调色板
+   *
+   * ★ 这一段是**盘面资产**，与 `board/board-layout.ts` 的 94 个坐标同一性质：
+   *   它记录的是实体沙盘印刷品上的分区配色（image6），不是设计师的选择。
+   *   换主题、换框架都不该动它 —— 动了就不再是「同构复刻」。
+   *
+   * 财务黄橙红 · 生产蓝 · 物流黄粉 · 营销橙 · 费用绿（01 号文档 §盘面结构）。
+   * 每个分区一对：`-fill` 是格子底色，`-line` 是边框。成对出现是为了
+   * 「填了的格子看得出属于哪个中心」这一条在深浅两侧同时成立。 */
+  --board-bg: #eef4f8;
+  --board-zone-fill: rgba(255, 255, 255, 0.53);
+  --board-zone-line: #b9d3e4;
+  --board-cell-line: #c9d8e2;
+  --board-cell-empty: #f6f9fb;
+
+  --zone-cash-fill: #d8f0dc;
+  --zone-cash-line: #4c9a5f;
+  --zone-credit-fill: #fdf3d4;
+  --zone-credit-line: #c9a227;
+  --zone-loan-long-fill: #f7dcdc;
+  --zone-loan-long-line: #b04545;
+  --zone-loan-short-fill: #fbe4d0;
+  --zone-loan-short-line: #c07830;
+  --zone-loan-other-fill: #fdf0cf;
+  --zone-loan-other-line: #c9a227;
+  --zone-production-fill: #d9ecf7;
+  --zone-production-line: #3d86b5;
+  --zone-material-fill: #dfeef8;
+  --zone-material-line: #3d86b5;
+  --zone-material-order-fill: #fdf7cf;
+  --zone-material-order-line: #c9a227;
+  --zone-product-fill: #fbe9c0;
+  --zone-product-line: #c9922a;
+  --zone-order-fill: #f8dde6;
+  --zone-order-line: #b5537a;
+  --zone-market-fill: #fbe0c8;
+  --zone-market-line: #c07830;
+  --zone-license-fill: #fdf6d8;
+  --zone-license-line: #c9a227;
+  --zone-iso-fill: #fadde8;
+  --zone-iso-line: #b5537a;
+  --zone-expense-fill: #d9edd9;
+  --zone-expense-line: #4c9a5f;
+
+  /* 实体件：筹码、资格牌、贷款桶（S032） */
+  --chip-fill: #4c9a5f;
+  --card-back-a: #dfe6ea;
+  --card-back-b: #e9eef1;
+  --card-face: #fff8dc;
+  --barrel-top: #c9a227;
+  --barrel-bottom: #a8851c;
+  --barrel-slip: #fffdf2;
+  --barrel-slip-line: #d8c98a;
+
+  /* ------------------------------------------------------------ 投影屏（暗色）
+   * 教室后排五米外要看得见，所以它是一套**独立的深色配色**，不是主题的一个变体。
+   * 字号用 vw、颜色用这几个 token，两者都跟着投影仪走而不是跟着笔记本走。 */
+  --proj-bg: #0f1417;
+  --proj-ink: #f2f6f8;
+  --proj-ink-soft: #9fb3bd;
+  --proj-ink-faint: #7e939e;
+  --proj-panel: #182026;
+  --proj-panel-line: #24313a;
+  --proj-ok: #8fd3a0;
+  --proj-hot: #ffd479;
+  --proj-scrim: rgba(15, 20, 23, 0.94);
+
+  /* ------------------------------------------------------------ 字体 */
 
   /* ⚠️ R5：金额列的字体栈必须把带 tnum 的西文字体放在中文字体**前面**。
    *
@@ -36,6 +139,12 @@
    */
   --font-money: Consolas, ui-monospace, "SF Mono", Menlo, "Microsoft YaHei", sans-serif;
   --font-text: "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Source Han Sans SC", sans-serif;
+
+  /* 打印用宋体（M8 验收第 2 条：「宋体 9~10pt」）。
+     屏幕上用黑体是为了小字清晰，纸上用宋体是因为财务报表就长这样 ——
+     这不是审美偏好，是让打出来的纸和学生手里的实体表格对得上。
+     ⚠️ 金额列**不跟这条走**，它继续用 --font-money：宋体没有 tnum。 */
+  --font-print-text: SimSun, "宋体", "Songti SC", "Source Han Serif SC", serif;
 }
 
 * { box-sizing: border-box; }
@@ -64,15 +173,15 @@ button {
   font-size: 13px;
   padding: 5px 12px;
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: var(--r-sm);
   background: var(--paper);
   color: var(--ink);
   cursor: pointer;
 }
 button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-button.primary:hover:not(:disabled) { background: #17456a; color: #fff; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--ink-inverse); }
+button.primary:hover:not(:disabled) { background: var(--accent-deep); color: var(--ink-inverse); }
 button.danger { border-color: var(--bad); color: var(--bad); }
 button.small { padding: 2px 7px; font-size: 12px; }
 
@@ -81,7 +190,7 @@ input, select {
   font-size: 13px;
   padding: 4px 7px;
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: var(--r-sm);
   background: var(--paper);
   color: var(--ink);
 }
@@ -124,7 +233,7 @@ label { display: inline-flex; align-items: center; gap: 6px; }
 .card {
   background: var(--paper);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--r-md);
   padding: 12px 14px;
   margin-bottom: 12px;
 }
@@ -137,7 +246,7 @@ label { display: inline-flex; align-items: center; gap: 6px; }
 .note { font-size: 12px; color: var(--ink-soft); background: var(--paper-tint); border-left: 3px solid var(--line); padding: 6px 10px; }
 
 .badge {
-  display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 3px;
+  display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: var(--r-sm);
   background: var(--line-soft); color: var(--ink-soft); white-space: nowrap;
 }
 .badge.auto { background: var(--auto-soft); color: var(--auto); }
@@ -146,12 +255,30 @@ label { display: inline-flex; align-items: center; gap: 6px; }
 .badge.bad { background: var(--bad-soft); color: var(--bad); }
 .badge.good { background: var(--good-soft); color: var(--good); }
 
+/* ---------------------------------------------------------------- 空状态
+ *
+ * M8 交付里的「空状态 / 错误态文案」。一个没有边框、只有一行灰字的空区域，
+ * 在课堂上会被读成「卡住了」而不是「这里本来就没东西」——
+ * 老师于是去点刷新，或者举手叫人。所以空状态要**看起来是一个有意的状态**：
+ * 虚线框把它围起来，说明这块地方是对的，只是现在没有内容。 */
+.empty-state {
+  border: 1px dashed var(--line);
+  border-radius: var(--r-md);
+  background: var(--paper-tint);
+  color: var(--ink-faint);
+  padding: 18px 16px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.empty-state b { display: block; color: var(--ink-soft); font-size: 14px; margin-bottom: 2px; }
+
 /* ---------------------------------------------------------------- 表格 */
 
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { border: 1px solid var(--line-soft); padding: 4px 8px; text-align: left; vertical-align: top; }
 thead th { background: var(--paper-tint); font-weight: 600; white-space: nowrap; }
-tbody tr:hover { background: #fafafa; }
+tbody tr:hover { background: var(--row-hover); }
 table.compact th, table.compact td { padding: 2px 6px; }
 
 /* 金额列。tnum 靠上面那条字体栈生效 */
@@ -186,7 +313,7 @@ td.cell-ok { background: var(--good-soft); }
 .steplist { display: flex; flex-direction: column; gap: 10px; }
 .step {
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--r-md);
   background: var(--paper);
 }
 .step > header {
@@ -206,7 +333,7 @@ td.cell-ok { background: var(--good-soft); }
 
 .seatbar { display: flex; gap: 4px; flex-wrap: wrap; }
 .seatbar button { border-radius: 14px; }
-.seatbar button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.seatbar button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--ink-inverse); }
 .seatbar button.bankrupt { text-decoration: line-through; opacity: 0.5; }
 
 .events { max-height: 260px; overflow: auto; font-size: 12px; }
@@ -214,26 +341,73 @@ td.cell-ok { background: var(--good-soft); }
 .events .amt { font-family: var(--font-money); font-variant-numeric: tabular-nums; }
 .events .cause-instructor { background: var(--warn-soft); }
 
-.errors { border: 1px solid var(--bad); background: var(--bad-soft); border-radius: 4px; padding: 8px 12px; }
+.errors { border: 1px solid var(--bad); background: var(--bad-soft); border-radius: var(--r-md); padding: 8px 12px; }
 .errors h4 { color: var(--bad); margin: 0 0 4px; }
 .errors li { font-size: 13px; }
+
+/* ---------------------------------------------------------------- 复盘卡（M8）
+ *
+ * 这一屏是**要打印发下去**的，所以每一处「轻重」都不能只靠颜色 —— 同报表判错的 R6：
+ * 严重程度同时由**符号**（✗ ! ✓）、**左边框粗细**和颜色三样表达，
+ * 黑白打印掉了颜色，前两样还在。
+ */
+
+.review h1 { font-size: 22px; margin-bottom: 10px; }
+.review h2 { margin-top: 0; }
+
+.review-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+
+.findings { list-style: none; margin: 0; padding: 0; }
+.finding {
+  display: flex;
+  gap: 9px;
+  align-items: baseline;
+  padding: 7px 11px;
+  margin-bottom: 6px;
+  border-left: 3px solid var(--line);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  background: var(--paper-tint);
+}
+.finding .mark { min-width: 1em; font-size: 15px; text-align: center; }
+.finding.bad { border-left-width: 5px; border-left-color: var(--bad); background: var(--bad-soft); }
+.finding.bad .mark { color: var(--bad); }
+.finding.warn { border-left-width: 4px; border-left-color: var(--warn); background: var(--warn-soft); }
+.finding.warn .mark { color: var(--warn); }
+.finding.good { border-left-color: var(--good); background: var(--good-soft); }
+.finding.good .mark { color: var(--good); }
+
+/* 桥表：加减项缩进一格，小计画细线、终点画粗线（.total 已有） */
+table.bridge td.indent { padding-left: 26px; }
+table.bridge tr.subtotal > td { border-top: 1px solid var(--ink-faint); background: var(--paper-tint); font-weight: 600; }
+tr.cell-wrong-row > td { background: var(--bad-soft); }
+
+/* 全年现金最低点：整张卡上最该被看见的一个数，所以给它自己一块地方 */
+.lowpoint {
+  margin-top: 10px;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--warn);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  background: var(--warn-soft);
+}
+.lowpoint .money-text { font-size: 19px; font-weight: 700; }
 
 /* ---------------------------------------------------------------- 订货会 */
 
 .meeting { max-width: 1100px; margin: 0 auto; }
 .curtain {
   min-height: 340px; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 14px; background: var(--ink); color: #fff; border-radius: 6px; padding: 40px;
+  gap: 14px; background: var(--ink); color: var(--ink-inverse); border-radius: var(--r-lg); padding: 40px;
 }
-.curtain h2 { color: #fff; }
-.curtain .hint { color: #bbb; }
+.curtain h2 { color: var(--ink-inverse); }
+.curtain .hint { color: var(--ink-inverse-soft); }
 
 .adtable td.locked { background: var(--line-soft); color: var(--ink-faint); text-align: center; }
 .adtable input { width: 72px; }
 
 .cards { display: flex; flex-wrap: wrap; gap: 8px; }
 .card-order {
-  border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; min-width: 150px;
+  border: 1px solid var(--line); border-radius: var(--r-md); padding: 8px 10px; min-width: 150px;
   background: var(--paper); cursor: pointer; text-align: left;
 }
 .card-order:hover { border-color: var(--accent); }
@@ -244,7 +418,7 @@ td.cell-ok { background: var(--good-soft); }
 /* ---------------------------------------------------------------- 盘面占位 */
 
 .board { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-.zone { border: 1px solid var(--line); border-radius: 4px; background: var(--paper); padding: 10px; }
+.zone { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--paper); padding: 10px; }
 .zone h4 { margin-top: 0; }
 .zone dl { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; margin: 0; font-size: 13px; }
 .zone dt { color: var(--ink-soft); }
@@ -263,17 +437,17 @@ td.cell-ok { background: var(--good-soft); }
   position: relative;
   width: 100%;
   aspect-ratio: 3 / 2;
-  background: #eef4f8;
+  background: var(--board-bg);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--r-lg);
   overflow: hidden;
 }
 
 .bzone {
   position: absolute;
-  border: 1px solid #b9d3e4;
+  border: 1px solid var(--board-zone-line);
   border-radius: 5px;
-  background: #ffffff88;
+  background: var(--board-zone-fill);
 }
 .bzone-title {
   position: absolute;
@@ -287,9 +461,9 @@ td.cell-ok { background: var(--good-soft); }
 
 .bcell {
   position: absolute;
-  border: 1px solid #c9d8e2;
-  border-radius: 3px;
-  background: #fff;
+  border: 1px solid var(--board-cell-line);
+  border-radius: var(--r-sm);
+  background: var(--paper);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -316,28 +490,29 @@ td.cell-ok { background: var(--good-soft); }
 }
 .bcell-value em { font-style: normal; font-size: 10px; font-weight: 400; color: var(--ink-soft); margin-left: 2px; }
 
-.bcell.filled { border-color: var(--accent); background: #fff; }
-.bcell.empty { background: #f6f9fb; }
+.bcell.filled { border-color: var(--accent); background: var(--paper); }
+.bcell.empty { background: var(--board-cell-empty); }
 .bcell.empty .bcell-value { color: var(--ink-faint); }
 
 /* 高亮：操作某一步时把相关格子点亮。同时用边框和底色，不只用颜色 */
 .bcell.lit { border-width: 2px; border-color: var(--warn); background: var(--warn-soft); }
 
-/* 分区配色照抄实体盘：财务黄橙红、生产蓝、物流黄粉、营销橙、费用绿 */
-.bcell.k-cash { background: #d8f0dc; border-color: #4c9a5f; }
-.bcell.k-receivable.filled, .bcell.k-payable.filled { background: #fdf3d4; border-color: #c9a227; }
-.bcell.k-loanLong.filled { background: #f7dcdc; border-color: #b04545; }
-.bcell.k-loanShort.filled { background: #fbe4d0; border-color: #c07830; }
-.bcell.k-loanOther.filled { background: #fdf0cf; border-color: #c9a227; }
-.bcell.k-line.filled, .bcell.k-tag.filled, .bcell.k-netValue.filled { background: #d9ecf7; border-color: #3d86b5; }
-.bcell.k-materialWarehouse.filled, .bcell.k-materialTransit.filled { background: #dfeef8; border-color: #3d86b5; }
-.bcell.k-materialOrder.filled { background: #fdf7cf; border-color: #c9a227; }
-.bcell.k-productWarehouse.filled { background: #fbe9c0; border-color: #c9922a; }
-.bcell.k-productOrder.filled { background: #f8dde6; border-color: #b5537a; }
-.bcell.k-market.filled { background: #fbe0c8; border-color: #c07830; }
-.bcell.k-license.filled { background: #fdf6d8; border-color: #c9a227; }
-.bcell.k-iso.filled { background: #fadde8; border-color: #b5537a; }
-.bcell.k-expense.filled { background: #d9edd9; border-color: #4c9a5f; border-radius: 40%; }
+/* 分区配色照抄实体盘：财务黄橙红、生产蓝、物流黄粉、营销橙、费用绿。
+   具体色值在 :root 的「实体盘的调色板」一段，那里才是登记处 */
+.bcell.k-cash { background: var(--zone-cash-fill); border-color: var(--zone-cash-line); }
+.bcell.k-receivable.filled, .bcell.k-payable.filled { background: var(--zone-credit-fill); border-color: var(--zone-credit-line); }
+.bcell.k-loanLong.filled { background: var(--zone-loan-long-fill); border-color: var(--zone-loan-long-line); }
+.bcell.k-loanShort.filled { background: var(--zone-loan-short-fill); border-color: var(--zone-loan-short-line); }
+.bcell.k-loanOther.filled { background: var(--zone-loan-other-fill); border-color: var(--zone-loan-other-line); }
+.bcell.k-line.filled, .bcell.k-tag.filled, .bcell.k-netValue.filled { background: var(--zone-production-fill); border-color: var(--zone-production-line); }
+.bcell.k-materialWarehouse.filled, .bcell.k-materialTransit.filled { background: var(--zone-material-fill); border-color: var(--zone-material-line); }
+.bcell.k-materialOrder.filled { background: var(--zone-material-order-fill); border-color: var(--zone-material-order-line); }
+.bcell.k-productWarehouse.filled { background: var(--zone-product-fill); border-color: var(--zone-product-line); }
+.bcell.k-productOrder.filled { background: var(--zone-order-fill); border-color: var(--zone-order-line); }
+.bcell.k-market.filled { background: var(--zone-market-fill); border-color: var(--zone-market-line); }
+.bcell.k-license.filled { background: var(--zone-license-fill); border-color: var(--zone-license-line); }
+.bcell.k-iso.filled { background: var(--zone-iso-fill); border-color: var(--zone-iso-line); }
+.bcell.k-expense.filled { background: var(--zone-expense-fill); border-color: var(--zone-expense-line); border-radius: 40%; }
 .bcell.k-expense { border-radius: 40%; }
 
 /* 筹码堆叠：最多 8 枚图标，超过显示 ×47 */
@@ -352,25 +527,25 @@ td.cell-ok { background: var(--good-soft); }
 .spike-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
 .spike-text {
   min-height: 120px; display: flex; align-items: center; justify-content: center;
-  font-size: 18px; border: 1px dashed var(--line); border-radius: 4px; background: var(--paper-tint);
+  font-size: 18px; border: 1px dashed var(--line); border-radius: var(--r-md); background: var(--paper-tint);
 }
 .spike-surface {
   position: relative; width: 100%; aspect-ratio: 3 / 1.2;
-  background: #eef4f8; border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
+  background: var(--board-bg); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden;
 }
 .flying-chip {
   position: absolute;
   width: 34px; height: 34px; border-radius: 50%;
-  background: #4c9a5f; color: #fff;
+  background: var(--chip-fill); color: var(--ink-inverse);
   display: flex; align-items: center; justify-content: center;
   font-family: var(--font-money); font-weight: 700; font-size: 13px;
-  box-shadow: 0 2px 6px #0003;
+  box-shadow: var(--shadow-chip);
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
 .float-label {
   position: absolute; right: 8px; bottom: 8px;
-  background: var(--bad); color: #fff; padding: 3px 9px; border-radius: 3px;
+  background: var(--bad); color: var(--ink-inverse); padding: 3px 9px; border-radius: var(--r-sm);
   font-family: var(--font-money); font-size: 13px; font-weight: 600;
 }
 
@@ -379,10 +554,10 @@ td.cell-ok { background: var(--good-soft); }
   position: absolute;
   left: 0; top: 0;
   width: 30px; height: 30px; border-radius: 50%;
-  background: #4c9a5f; color: #fff;
+  background: var(--chip-fill); color: var(--ink-inverse);
   display: flex; align-items: center; justify-content: center;
   font-family: var(--font-money); font-weight: 700; font-size: 12px;
-  box-shadow: 0 2px 6px #0004;
+  box-shadow: var(--shadow-chip-strong);
   pointer-events: none;
   z-index: 5;
 }
@@ -393,8 +568,8 @@ td.cell-ok { background: var(--good-soft); }
 .board-caption {
   position: absolute;
   left: 50%; bottom: 6px; transform: translateX(-50%);
-  background: #1a1a1acc; color: #fff;
-  padding: 4px 12px; border-radius: 3px; font-size: 13px;
+  background: var(--scrim); color: var(--ink-inverse);
+  padding: 4px 12px; border-radius: var(--r-sm); font-size: 13px;
   max-width: 80%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   pointer-events: none; z-index: 6;
 }
@@ -429,21 +604,21 @@ td.cell-ok { background: var(--good-soft); }
 .flipcard.down {
   /* 背面：压暗 + 斜纹。学生要的是「我还差哪几张牌」，那是个清点动作，
      只把数字置灰不够，得让「没拿到」自己跳出来 */
-  background: repeating-linear-gradient(45deg, #dfe6ea 0 4px, #e9eef1 4px 8px);
+  background: repeating-linear-gradient(45deg, var(--card-back-a) 0 4px, var(--card-back-b) 4px 8px);
   color: var(--ink-faint);
 }
-.flipcard.up { background: #fff8dc; color: var(--ink); }
+.flipcard.up { background: var(--card-face); color: var(--ink); }
 
 /* 贷款桶：S032「拿一个空桶放进对应格，桶里放张字条写贷款金额」 */
 .barrel { display: flex; flex-direction: column; align-items: center; gap: 1px; line-height: 1; }
 .barrel-body {
   width: 14px; height: 11px;
-  background: linear-gradient(#c9a227, #a8851c);
+  background: linear-gradient(var(--barrel-top), var(--barrel-bottom));
   border-radius: 2px 2px 4px 4px;
-  box-shadow: inset 0 2px 0 #0002;
+  box-shadow: var(--shadow-inset);
 }
 .barrel-slip {
-  background: #fffdf2; border: 1px solid #d8c98a; border-radius: 1px;
+  background: var(--barrel-slip); border: 1px solid var(--barrel-slip-line); border-radius: 1px;
   padding: 0 3px; font-size: 11px; font-weight: 600;
 }
 .barrel-count { font-size: 9px; color: var(--ink-faint); }
@@ -463,17 +638,45 @@ td.cell-ok { background: var(--good-soft); }
   align-items: center;
   justify-content: center;
   text-align: center;
-  color: #fff;
-  background: rgba(17, 24, 28, 0.86);
+  color: var(--ink-inverse);
+  background: var(--frozen-scrim);
   backdrop-filter: blur(2px);
 }
 .frozen-overlay h1 { font-size: 40px; margin: 0 0 8px; letter-spacing: 4px; }
-.frozen-overlay p { margin: 0; color: #cbd5da; }
+.frozen-overlay p { margin: 0; color: var(--proj-ink-soft); }
 
 /* 席位条上的联机状态：在线 / 掉线 / 托管 / 已交 */
 .seatbar .badge { margin-left: 4px; }
 .seatbar .badge[aria-pressed='true'] { outline: 2px solid var(--accent); }
-.badge.bankrupt { background: #fde8e8; color: #a33; }
+.badge.bankrupt { background: var(--bankrupt-soft); color: var(--bankrupt-ink); }
+
+/* 讲师控台的「现在要不要动手」条（M8）。
+   老师每三十秒看一眼的东西必须在同一个地方、同一个高度 ——
+   原来冻结按钮和存档、诊断、投影链接挤在一张卡里，权重完全一样，
+   而它们的使用频率差了两个数量级。 */
+.host-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-left: 5px solid var(--accent);
+  border-radius: var(--r-md);
+  background: var(--paper);
+  margin-bottom: 12px;
+}
+.host-bar.frozen { border-left-color: var(--warn); background: var(--warn-soft); }
+.host-bar button.big { font-size: 15px; font-weight: 600; padding: 9px 20px; }
+.host-bar .who { font-size: 13px; color: var(--ink-soft); flex: 1; }
+.host-bar .countdown {
+  font-family: var(--font-money); font-variant-numeric: tabular-nums;
+  font-size: 20px; font-weight: 700;
+}
+.host-bar .countdown.urgent { color: var(--bad); }
+
+/* 危险区：上帝模式。它是控台上唯一会改学生账本的控件，所以视觉上要与别处不同 */
+.danger-zone { border-color: var(--bad); border-left: 5px solid var(--bad); }
+.danger-zone > h3 { color: var(--bad); }
 
 /* ==========================================================================
    投影屏（M6 / 07 §C.6）
@@ -485,22 +688,22 @@ td.cell-ok { background: var(--good-soft); }
   position: relative;
   min-height: 100vh;
   padding: 3vh 4vw;
-  background: #0f1417;
-  color: #f2f6f8;
+  background: var(--proj-bg);
+  color: var(--proj-ink);
   display: flex;
   flex-direction: column;
   gap: 3vh;
 }
 .projector h1 { font-size: 5vw; margin: 0; }
-.projector h2 { font-size: 2.4vw; margin: 0 0 1vh; color: #9fb3bd; font-weight: 500; }
+.projector h2 { font-size: 2.4vw; margin: 0 0 1vh; color: var(--proj-ink-soft); font-weight: 500; }
 
 .projector-head { display: flex; align-items: baseline; gap: 3vw; flex-wrap: wrap; }
-.projector-label { font-size: 1.6vw; color: #7e939e; margin-right: 1vw; }
+.projector-label { font-size: 1.6vw; color: var(--proj-ink-faint); margin-right: 1vw; }
 .projector-code {
   font-size: 7vw; font-weight: 700; letter-spacing: 0.6vw;
   font-family: Consolas, ui-monospace, 'SF Mono', Menlo, monospace;
 }
-.projector-url { font-size: 2.4vw; color: #9fb3bd; }
+.projector-url { font-size: 2.4vw; color: var(--proj-ink-soft); }
 .projector-when { font-size: 2.4vw; }
 /* 倒计时用等宽数字，否则每一秒宽度都在跳 */
 .projector-clock {
@@ -512,23 +715,23 @@ td.cell-ok { background: var(--good-soft); }
 .projector-seats { display: flex; gap: 2vw; flex-wrap: wrap; }
 .projector-seat {
   flex: 1 1 12vw; padding: 2vh 1.5vw; border-radius: 12px;
-  background: #182026; border: 2px solid #24313a;
+  background: var(--proj-panel); border: 2px solid var(--proj-panel-line);
 }
 .projector-seat.out { opacity: 0.45; }
 .projector-seat-name { font-size: 3vw; font-weight: 600; }
-.projector-seat-state { font-size: 1.8vw; color: #8fd3a0; min-height: 2.2vw; }
+.projector-seat-state { font-size: 1.8vw; color: var(--proj-ok); min-height: 2.2vw; }
 .projector-seat-equity { font-size: 2.6vw; margin-top: 1vh; }
 
 .projector-draft { flex: 1; }
 .projector-heat { display: flex; flex-wrap: wrap; gap: 1vw; font-size: 1.6vw; }
-.projector-heat-cell { background: #182026; border-radius: 8px; padding: 0.8vh 1vw; }
-.projector-heat-cell b { margin-left: 0.6vw; color: #ffd479; }
+.projector-heat-cell { background: var(--proj-panel); border-radius: 8px; padding: 0.8vh 1vw; }
+.projector-heat-cell b { margin-left: 0.6vw; color: var(--proj-hot); }
 
-.projector-foot { margin-top: auto; font-size: 2vw; color: #7e939e; }
+.projector-foot { margin-top: auto; font-size: 2vw; color: var(--proj-ink-faint); }
 
 .projector-frozen {
   position: absolute; inset: 0; z-index: 10;
   display: flex; align-items: center; justify-content: center;
-  background: rgba(15, 20, 23, 0.94);
+  background: var(--proj-scrim);
 }
 .projector-frozen h1 { font-size: 8vw; letter-spacing: 1vw; }

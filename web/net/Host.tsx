@@ -7,6 +7,21 @@
 // 第一个按钮是**全局冻结**（07 §R3）：教室头号故障模式是「一支队伍点错了、
 // 或引擎判错了，全班在等」，实体沙盘的答案是裁判说「这步不算」手一挥就完了。
 // 老师的肌肉记忆要训练成「**先点冻结，再开广播**」，所以它必须在最显眼的位置。
+//
+// ---------------------------------------------------------------------------
+// M8 的信息层级重排
+//
+// 原来是五张权重完全一样的卡，而它们的使用频率差两个数量级：
+//
+//   每分钟可能按一次   冻结 / 推进本组 / 还在等谁
+//   每节课几次         存档、导出成绩、投影链接、诊断包
+//   开课前配一次       公开度、报表档位、分角色、动画
+//   整节课可能零次     上帝模式 —— 而且**用错了会改学生的账本**
+//
+// 摊平成五张一样的卡，等于让老师每次都在一堆按钮里找那一个。所以现在是：
+// 顶上一条永远在同一位置、同一高度的「现在」条（含「还在等谁」——
+// 那本来只出现在向导页，而老师看的是这一页，等于看不到），
+// 底下一个用红边框圈出来的危险区。
 
 import { useState } from 'react';
 
@@ -24,6 +39,13 @@ export type HostPanelProps = {
   readonly onAnimation: (a: AnimationSettings) => void;
 };
 
+/** 组倒计时。最后 10 秒转红 —— 那是老师该决定「再等等还是推进」的时刻 */
+function Countdown({ ms }: { readonly ms: number | null }): React.JSX.Element | null {
+  if (ms === null) return null;
+  const sec = Math.max(0, Math.ceil(ms / 1000));
+  return <span className={sec <= 10 ? 'countdown urgent' : 'countdown'}>{sec}</span>;
+}
+
 export function HostPanel({ hostToken, room, animation, onAnimation }: HostPanelProps): React.JSX.Element {
   const [target, setTarget] = useState(room.seats[0]?.seatId ?? '');
   const [amountFen, setAmountFen] = useState(0);
@@ -32,48 +54,39 @@ export function HostPanel({ hostToken, room, animation, onAnimation }: HostPanel
   const [copied, setCopied] = useState(false);
   const cmd = (c: Parameters<typeof hostCommand>[1]): void => void hostCommand(hostToken, c);
 
+  // 「还在等谁」。托管席位不算 —— RuleBot 是现推现填的，永远不会让全班等
+  const waiting = room.seats.filter((s) => s.controller !== 'bot' && !s.ready && !s.bankrupt).map((s) => s.name);
+  const playing = room.roomPhase === 'playing' || room.roomPhase === 'draft';
+
   return (
     <div className="stack">
-      {/* ---------------------------------------------------------- 冻结 */}
-      <div className="card">
-        <div className="row">
-          {room.frozen ? (
-            <button className="primary" onClick={() => cmd({ kind: 'thaw' })}>
-              {T.net.host.thaw}
-            </button>
-          ) : (
-            <button className="danger" onClick={() => cmd({ kind: 'freeze' })}>
-              {T.net.host.freeze}
-            </button>
-          )}
-          <button onClick={() => cmd({ kind: 'forceGroup' })}>{T.net.host.forceGroup}</button>
-          <button onClick={() => cmd({ kind: 'start' })}>{T.net.host.start}</button>
-          <span className="spacer" style={{ flex: 1 }} />
-          <a href={standingsUrl(hostToken)}>{T.net.host.exportCsv}</a>
-        </div>
-        <div className="row">
-          {/* 存档下课。**只有年末结账后才行** —— 停在季度中途，下节课谁都接不回去（07 §R4） */}
-          <button
-            onClick={() => {
-              void hostCommand(hostToken, { kind: 'archive' }).then((r) => setArchived(r.ok));
-            }}
-          >
-            {T.net.archive}
+      {/* ═══════════════════════════════════ 现在（每分钟要看的都在这一条上） */}
+      <div className={room.frozen ? 'host-bar frozen' : 'host-bar'}>
+        {room.frozen ? (
+          <button className="primary big" onClick={() => cmd({ kind: 'thaw' })}>
+            {T.net.host.thaw}
           </button>
-          <span className="hint">{archived === true ? T.net.archived : archived === false ? T.net.archiveNotReady : T.net.archiveHint}</span>
-        </div>
-        <div className="row">
-          <a href={diagnosticsUrl(hostToken, room.code)}>{T.net.diagnostics}</a>
-          <span className="hint">{T.net.diagnosticsHint}</span>
-          <span className="spacer" style={{ flex: 1 }} />
-          <button className="small" onClick={() => void copyText(room.code).then(setCopied)}>
-            {copied ? T.common.yes : T.net.roomCode}
+        ) : (
+          <button className="danger big" onClick={() => cmd({ kind: 'freeze' })}>
+            {T.net.host.freeze}
           </button>
-          <a href={`/projector?code=${room.code}`} target="_blank" rel="noreferrer">
-            {T.net.projectorTitle}
-          </a>
-        </div>
-        <p className="hint">{T.net.host.tokenHint}</p>
+        )}
+        {playing ? (
+          <>
+            <span className="who">
+              {waiting.length === 0 ? T.net.host.nobodyWaiting : T.net.host.waitingCount(waiting.length, waiting)}
+            </span>
+            <Countdown ms={room.groupRemainingMs} />
+            <button onClick={() => cmd({ kind: 'forceGroup' })}>{T.net.host.forceGroup}</button>
+          </>
+        ) : (
+          <>
+            <span className="who">{T.net.host.notPlaying}</span>
+            <button className="primary" onClick={() => cmd({ kind: 'start' })}>
+              {T.net.host.start}
+            </button>
+          </>
+        )}
       </div>
 
       {/* ------------------------------------------------------ 待放行 */}
@@ -88,85 +101,78 @@ export function HostPanel({ hostToken, room, animation, onAnimation }: HostPanel
 
       {/* -------------------------------------------------------- 席位 */}
       <div className="card">
-        <h3>{T.common.seat}</h3>
-        <table>
-          <thead>
-            <tr>
-              <th>{T.common.seat}</th>
-              <th>{T.net.seatOnline}</th>
-              <th>{T.net.seatReady}</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {room.seats.map((s) => (
-              <tr key={s.seatId}>
-                <td>{s.name}</td>
-                <td>
-                  {s.controller === 'bot' ? T.net.seatBot : s.online ? T.net.seatOnline : T.net.seatOffline}
-                </td>
-                <td>{s.ready ? T.net.seatReady : ''}</td>
-                <td>
-                  <button
-                    className="small"
-                    onClick={() =>
-                      cmd({
-                        kind: 'assignSeat',
-                        seatId: s.seatId,
-                        controller: s.controller === 'bot' ? 'human' : 'bot',
-                      })
-                    }
-                  >
-                    {s.controller === 'bot' ? T.net.host.toHuman : T.net.host.toBot}
-                  </button>
-                </td>
+        <h3>{T.net.host.sectionSeats}</h3>
+        {room.seats.length === 0 ? (
+          <div className="empty-state">{T.net.host.seatsEmpty}</div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>{T.common.seat}</th>
+                <th>{T.net.seatOnline}</th>
+                <th>{T.net.seatReady}</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {room.seats.map((s) => (
+                <tr key={s.seatId}>
+                  <td>{s.name}</td>
+                  <td>{s.controller === 'bot' ? T.net.seatBot : s.online ? T.net.seatOnline : T.net.seatOffline}</td>
+                  <td>{s.ready ? T.net.seatReady : ''}</td>
+                  <td>
+                    <button
+                      className="small"
+                      onClick={() =>
+                        cmd({
+                          kind: 'assignSeat',
+                          seatId: s.seatId,
+                          controller: s.controller === 'bot' ? 'human' : 'bot',
+                        })
+                      }
+                    >
+                      {s.controller === 'bot' ? T.net.host.toHuman : T.net.host.toBot}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
 
-      {/* ---------------------------------------------------- 上帝模式 */}
+      {/* ---------------------------------------------------- 课堂用品 */}
       <div className="card">
-        <h3>{T.instructor.adjust}</h3>
-        <p className="hint">{T.instructor.adjustHint}</p>
+        <h3>{T.net.host.sectionTools}</h3>
         <div className="row">
-          <select value={target} onChange={(e) => setTarget(e.target.value)}>
-            {room.seats.map((s) => (
-              <option key={s.seatId} value={s.seatId}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-          <MoneyInput valueFen={amountFen} onChange={(v) => setAmountFen(v ?? 0)} />
-          <input
-            value={note}
-            placeholder={T.instructor.adjustReason}
-            onChange={(e) => setNote(e.target.value)}
-            style={{ flex: 1 }}
-          />
+          {/* 存档下课。**只有年末结账后才行** —— 停在季度中途，下节课谁都接不回去（07 §R4） */}
           <button
-            className="danger"
-            disabled={note === '' || amountFen === 0}
             onClick={() => {
-              // C.6 第 1 条：**二次确认，且确认框里写明「这会改变 X 队的 Y，从 A 变成 B」**。
-              // 这是唯一的危险控件 —— 学生端看得见这一笔，所以老师自己更要看清楚
-              const name = room.seats.find((s) => s.seatId === target)?.name ?? target;
-              const w = Math.round(amountFen / 100);
-              if (!confirm(T.net.confirmAdjust(name, formatW(0), formatW(amountFen, { sign: true })))) return;
-              cmd({ kind: 'adjust', seatId: target, amountW: w, note });
-              setNote('');
-              setAmountFen(0);
+              void hostCommand(hostToken, { kind: 'archive' }).then((r) => setArchived(r.ok));
             }}
           >
-            {T.instructor.adjustSubmit}
+            {T.net.archive}
+          </button>
+          <a href={standingsUrl(hostToken)}>{T.net.host.exportCsv}</a>
+          <a href={`/projector?code=${room.code}`} target="_blank" rel="noreferrer">
+            {T.net.projectorTitle}
+          </a>
+          <a href={diagnosticsUrl(hostToken, room.code)}>{T.net.diagnostics}</a>
+          <span className="spacer" style={{ flex: 1 }} />
+          <button className="small" onClick={() => void copyText(room.code).then(setCopied)}>
+            {copied ? T.net.host.copied : T.net.host.copyCode}
           </button>
         </div>
+        <p className="hint">
+          {archived === true ? T.net.archived : archived === false ? T.net.archiveNotReady : T.net.archiveHint}
+        </p>
+        <p className="hint">{T.net.diagnosticsHint}</p>
+        <p className="hint">{T.net.host.tokenHint}</p>
       </div>
 
       {/* ------------------------------------------------------ 局配置 */}
       <div className="card">
-        <h3>{T.instructor.title}</h3>
+        <h3>{T.net.host.sectionConfig}</h3>
         <div className="stack">
           <div className="row">
             <label>
@@ -222,6 +228,52 @@ export function HostPanel({ hostToken, room, animation, onAnimation }: HostPanel
               </select>
             </label>
           </div>
+        </div>
+      </div>
+
+      {/* ---------------------------------------------------- 上帝模式
+          控台上唯一会改学生账本的控件，所以放最后、用红框圈起来。
+          C.6：课堂权威靠透明维持 —— 学生端看得见这一笔，老师自己更要看清楚 */}
+      <div className="card danger-zone">
+        <h3>{T.net.host.sectionDanger}</h3>
+        <p className="hint">{T.net.host.sectionDangerHint}</p>
+        <h4>{T.instructor.adjust}</h4>
+        <p className="hint">{T.instructor.adjustHint}</p>
+        <div className="row">
+          <select value={target} onChange={(e) => setTarget(e.target.value)}>
+            {room.seats.map((s) => (
+              <option key={s.seatId} value={s.seatId}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+          <MoneyInput valueFen={amountFen} onChange={(v) => setAmountFen(v ?? 0)} />
+          <input
+            value={note}
+            placeholder={T.instructor.adjustReason}
+            onChange={(e) => setNote(e.target.value)}
+            style={{ flex: 1 }}
+          />
+          <button
+            className="danger"
+            disabled={note === '' || amountFen === 0}
+            onClick={() => {
+              // C.6 第 1 条：**二次确认，且确认框里写明「这会改变 X 队的 Y，从 A 变成 B」**
+              const name = room.seats.find((s) => s.seatId === target)?.name ?? target;
+              const w = Math.round(amountFen / 100);
+              if (!confirm(T.net.confirmAdjust(name, formatW(0), formatW(amountFen, { sign: true })))) return;
+              cmd({ kind: 'adjust', seatId: target, amountW: w, note });
+              setNote('');
+              setAmountFen(0);
+            }}
+          >
+            {T.instructor.adjustSubmit}
+          </button>
+        </div>
+        <div className="row">
+          <button className="small danger" onClick={() => cmd({ kind: 'closeRoom' })}>
+            {T.net.closeRoom}
+          </button>
         </div>
       </div>
     </div>

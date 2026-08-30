@@ -14,7 +14,7 @@ import { useEffect, useState } from 'react';
 import { advanceTo } from '../engine/apply.ts';
 import { positionIndex } from '../engine/flow.ts';
 import { ownersEquity, balanceSheet, availableCredit } from '../engine/ledger.ts';
-import { RULES } from '../engine/rules.ts';
+import { RULES, type Rules } from '../engine/rules.ts';
 import { DEV_SESSION, withOverrides, type Disclosure, type ReportMode, type Session } from '../engine/session.ts';
 import type { Action, GameState, Seat } from '../engine/types.ts';
 import { FEN_PER_W } from '../engine/money.ts';
@@ -29,6 +29,7 @@ import { Join } from './net/Join.tsx';
 import { Projector } from './net/Projector.tsx';
 import { Online } from './net/Online.tsx';
 import { Reports } from './reports/Reports.tsx';
+import { ReviewCard } from './reports/ReviewCard.tsx';
 import type { SeatSummary } from '../server/protocol.ts';
 import {
   advancePhase,
@@ -218,7 +219,12 @@ function Hud(props: { readonly hs: HotSeat; readonly seat: Seat }): React.JSX.El
 // 终局
 // ============================================================================
 
-function FinalScreen(props: { readonly game: GameState }): React.JSX.Element {
+function FinalScreen(props: {
+  readonly game: GameState;
+  readonly rules: Rules;
+  readonly seat: Seat;
+  readonly onSeat: (seatId: string) => void;
+}): React.JSX.Element {
   const ranked = [...props.game.seats].sort((a, b) => ownersEquity(b) - ownersEquity(a));
   return (
     <div className="main">
@@ -247,6 +253,23 @@ function FinalScreen(props: { readonly game: GameState }): React.JSX.Element {
           </tbody>
         </table>
       </div>
+
+      {/* 终局这一屏原来是个死胡同：名次一出，学生只知道自己第几名，不知道为什么。
+          而这恰恰是复盘课开始的那一刻 —— 所以把复盘卡直接摆在名次下面，
+          并留一排队名按钮，让老师能当场翻到任意一队讲评 */}
+      <div className="card no-print">
+        <div className="row">
+          <h3 style={{ margin: 0 }}>{T.review.title}</h3>
+          <div className="seatbar">
+            {props.game.seats.map((s) => (
+              <button key={s.id} aria-pressed={s.id === props.seat.id} onClick={() => props.onSeat(s.id)}>
+                {s.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <ReviewCard game={props.game} rules={props.rules} seat={props.seat} />
     </div>
   );
 }
@@ -255,7 +278,7 @@ function FinalScreen(props: { readonly game: GameState }): React.JSX.Element {
 // 主界面
 // ============================================================================
 
-type Tab = 'wizard' | 'reports' | 'board' | 'instructor' | 'spike';
+type Tab = 'wizard' | 'reports' | 'review' | 'board' | 'instructor' | 'spike';
 
 /**
  * 模式选择。
@@ -381,7 +404,12 @@ export function HotSeatApp(): React.JSX.Element {
     return (
       <div className="app">
         <Hud hs={hs} seat={seat} />
-        <FinalScreen game={hs.game} />
+        <FinalScreen
+          game={hs.game}
+          rules={hs.rules}
+          seat={seat}
+          onSeat={(seatId) => setHs(setActiveSeat(hs, seatId))}
+        />
       </div>
     );
   }
@@ -466,7 +494,7 @@ export function HotSeatApp(): React.JSX.Element {
       <Hud hs={hs} seat={seat} />
 
       <div className="tabs no-print">
-        {(['wizard', 'reports', 'board', 'instructor', 'spike'] as const).map((t) => (
+        {(['wizard', 'reports', 'review', 'board', 'instructor', 'spike'] as const).map((t) => (
           <button key={t} aria-selected={tab === t} onClick={() => setTab(t)}>
             {t === 'wizard'
               ? focus.kind === 'quarter'
@@ -476,11 +504,13 @@ export function HotSeatApp(): React.JSX.Element {
                   : T.hud.yearEnd
               : t === 'reports'
                 ? T.reports.title
-                : t === 'board'
-                  ? T.board.title
-                  : t === 'spike'
-                    ? T.spike.title
-                    : T.instructor.title}
+                : t === 'review'
+                  ? T.review.title
+                  : t === 'board'
+                    ? T.board.title
+                    : t === 'spike'
+                      ? T.spike.title
+                      : T.instructor.title}
           </button>
         ))}
         <span className="spacer" style={{ flex: 1 }} />
@@ -533,6 +563,7 @@ export function HotSeatApp(): React.JSX.Element {
           </>
         )}
         {tab === 'reports' && <Reports game={hs.game} rules={hs.rules} seat={seat} mode={hs.session.reportMode} />}
+        {tab === 'review' && <ReviewCard game={hs.game} rules={hs.rules} seat={seat} />}
         {tab === 'board' && (
           <Board seat={seat} rules={hs.rules} game={hs.game} animation={hs.animation} lastEvents={hs.lastEvents} />
         )}

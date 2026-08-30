@@ -214,7 +214,7 @@ export function Reports({ game, rules, seat, mode }: ReportsProps): React.JSX.El
             </button>
           </div>
           {events.length === 0 ? (
-            <p className="hint">{T.reports.noEvents}</p>
+            <div className="empty-state">{T.reports.noEvents}</div>
           ) : (
             <table className="compact">
               <thead>

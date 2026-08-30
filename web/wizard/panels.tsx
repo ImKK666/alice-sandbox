@@ -92,8 +92,15 @@ function NumberInput(props: {
   );
 }
 
+/**
+ * 空状态（M8）。
+ *
+ * 原来是一行灰字。课堂上一行灰字会被读成「卡住了」而不是「这里本来就没东西」——
+ * 于是老师去点刷新，或者举手叫人。虚线框把它围起来，是在说「这块地方是对的，
+ * 只是现在没有内容」，那是两种完全不同的意思。
+ */
 function Empty(text: string): React.JSX.Element {
-  return <p className="hint">{text}</p>;
+  return <div className="empty-state">{text}</div>;
 }
 
 // ============================================================================
