@@ -19,7 +19,14 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { COACH, TOUR_TEXT, TOUR_UI } from '../i18n/tour.ts';
-import { listenerCount, onTourRequested, requestTour } from '../tour/bus.ts';
+import {
+  listenerCount,
+  onSpotlightRequested,
+  onTourRequested,
+  requestSpotlight,
+  requestTour,
+  type SpotlightRequest,
+} from '../tour/bus.ts';
 import { anchorSelector, cardSelector } from '../tour/useAnchorRect.ts';
 import {
   blockers,
@@ -288,26 +295,55 @@ test('引导自己的按钮文案齐全', () => {
 // ④ 「现在做什么」与两个入口
 // ============================================================================
 
-test('★ 两个入口通到同一份引导 —— 按了没反应是这里最容易出的错', () => {
-  // 页签行那个按钮和右栏〔从头看一遍〕分处组件树的两条枝。
-  // 把 startTour 一路当 prop 传下去要动三个文件、两套外壳各传一遍，
-  // 而传错一处的表现是「点了没反应」，**没有报错**。所以走一张十行的订阅表，
-  // 并且在这里断言它真的接通。
-  assert.equal(listenerCount(), 0);
+test('★ 三个发起点通到同一份遮罩 —— 按了没反应是这里最容易出的错', () => {
+  // 两个「从头走一遍」的入口和每条后面的〔指给我看〕分处组件树的三条枝，
+  // 而画遮罩的那个组件挂在整棵树的根上。把回调一路当 prop 传要穿过四层、
+  // 两套外壳各传一遍，**而传错一处的表现是「点了没反应」，没有报错**。
+  assert.deepEqual(listenerCount(), { tour: 0, spotlight: 0 });
 
-  let fired = 0;
-  const off = onTourRequested(() => {
-    fired += 1;
+  let tours = 0;
+  const seen: (SpotlightRequest | null)[] = [];
+  const offTour = onTourRequested(() => {
+    tours += 1;
   });
-  assert.equal(listenerCount(), 1);
-  requestTour();
-  assert.equal(fired, 1);
+  const offSpot = onSpotlightRequested((r) => seen.push(r));
+  assert.deepEqual(listenerCount(), { tour: 1, spotlight: 1 });
 
-  off();
-  assert.equal(listenerCount(), 0);
+  requestTour();
+  assert.equal(tours, 1);
+  requestSpotlight({ selector: cardSelector(2), copy: { title: 'x', body: 'y' } });
+  requestSpotlight(null);
+  assert.deepEqual(seen, [{ selector: '[data-tour-card="2"]', copy: { title: 'x', body: 'y' } }, null]);
+
+  offTour();
+  offSpot();
+  assert.deepEqual(listenerCount(), { tour: 0, spotlight: 0 });
   // 没有人在听时静默丢掉，不能抛 —— 学生还没进对局就点了不该炸
   assert.doesNotThrow(() => requestTour());
-  assert.equal(fired, 1);
+  assert.doesNotThrow(() => requestSpotlight(null));
+  assert.equal(tours, 1);
+});
+
+test('★ 引导的按钮样式必须压得住任何「容器内所有按钮」的规则', () => {
+  // 这是一个**真出过的 bug**，而且是最难自己看出来的那一种：
+  //
+  //   引导第一版整层挂在 `.tabs` 里，而
+  //       .tabs button { border: none; background: none; }   ← (0,1,1)，且在文件后面
+  //       button.primary { background: var(--accent); color: #fff; }  ← (0,1,1)，输
+  //   于是气泡里的〔下一步〕变成**透明底 + 白字**，在白色页签栏上完全隐形；
+  //   鼠标移上去才因为 button:hover:not(:disabled) 是 (0,2,1) 而显形。
+  //
+  // `position: fixed` 只把元素移出**布局流**，没有把它移出**选择器作用域** ——
+  // 这一条很容易忘，因为屏幕上它明明已经飘到别处去了。
+  const css = readFileSync('web/styles.css', 'utf8');
+  const containers = [...css.matchAll(/^\.([\w-]+)\s+button\s*[,{]/gm)].map((m) => m[1]);
+  assert.ok(containers.length > 0, '正则没抓到任何 `.容器 button` 规则，这条测试就是空的');
+
+  // 结构上的修法：遮罩挂在 .app 直接子级。CSS 侧再上一道 (0,2,1) 的锁
+  assert.match(css, /\.tour\s+\.tour-buttons\s+button\s*\{/, '气泡按钮没有自己的高特异度样式');
+  assert.match(css, /\.tour\s+\.tour-buttons\s+button\.primary\s*\{/, '〔下一步〕没有自己的高特异度样式');
+  // 入口按钮确实待在页签行里，所以它必须被 `.tabs .tour-launch` 抢回来
+  assert.match(css, /\.tabs\s+\.tour-launch/, '页签行里的引导入口会被 .tabs button 抹掉边框');
 });
 
 test('「现在做什么」的每一条文案都在，且一个字都不说规则', () => {

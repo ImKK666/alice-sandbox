@@ -909,14 +909,44 @@ tr.cell-wrong-row > td { background: var(--bad-soft); }
   background: var(--paper);
 }
 
+/* ★★ 兜底：把气泡里那几个按钮的基础样式**重新声明一遍**。
+ *
+ * 特异度 (0,2,1)，压得住任何 `.某容器 button { … }`（那种是 (0,1,1)）。
+ *
+ * 这不是防御性编程的洁癖，是一个真出过的 bug：引导第一版整层挂在 `.tabs` 里，
+ * 而 `.tabs button { border: none; background: none; }` 顺手把气泡里的
+ * 〔下一步〕改成了**透明底 + 白字** —— 在白色页签栏上完全隐形，
+ * 鼠标移上去才因为 `button:hover` 特异度更高而显形。
+ * 现在遮罩已经挂到 `.app` 直接子级去了（结构上的修法），这一条是第二道锁：
+ * 将来谁把它挪回某个有 `X button` 规则的容器里，样式也不会再被改掉。 */
+.tour .tour-buttons button {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--paper);
+  color: var(--ink);
+  padding: 5px 12px;
+}
+.tour .tour-buttons button.small { padding: 2px 7px; font-size: 12px; }
+.tour .tour-buttons button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--ink-inverse);
+}
+.tour .tour-buttons button.primary:hover:not(:disabled) { background: var(--accent-deep); color: var(--ink-inverse); }
+
 /* 引导入口。第一版是一个灰扑扑的 .small 混在页签行里，使用者跳过之后
-   就再也没找到过它 —— 所以给它一条彩色边和一个记号，让它认得出是个入口 */
-.tour-launch {
-  border-color: var(--tour-ring);
+   就再也没找到过它 —— 那不是他没看见，是 `.tabs button` 把它的边框也抹掉了，
+   它长得根本不像一个入口。这里同样要用 (0,2,1) 才抢得回来 */
+.tabs .tour-launch, .coach .tour-launch {
+  border: 1px solid var(--tour-ring);
+  border-radius: var(--r-sm);
+  background: var(--paper);
   color: var(--accent-deep);
   font-weight: 600;
+  padding: 3px 9px;
 }
-.tour-launch:hover:not(:disabled) { background: var(--warn-soft); border-color: var(--tour-ring); }
+.tabs .tour-launch:hover:not(:disabled),
+.coach .tour-launch:hover:not(:disabled) { background: var(--warn-soft); border-color: var(--tour-ring); color: var(--accent-deep); }
 
 /* ---------------------------------------------------------------- 现在做什么 */
 

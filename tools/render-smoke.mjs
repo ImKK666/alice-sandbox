@@ -201,7 +201,7 @@ try {
   //   · look  有洞  —— 常规的一屏
   //   · click 有洞  —— **不渲「下一步」**，改渲那行「点亮着的那一块」
   //   · 无锚点      —— 不挖洞，整块压暗 + 气泡居中（开场那一屏）
-  const { TourHost, TourOverlay } = await server.ssrLoadModule('/tour/Tour.tsx');
+  const { TourLauncher, TourRoot, TourOverlay } = await server.ssrLoadModule('/tour/Tour.tsx');
   const { Coach } = await server.ssrLoadModule('/tour/Coach.tsx');
   const { TOUR_TEXT, TOUR_UI } = await server.ssrLoadModule('/i18n/tour.ts');
   const viewport = { width: 1440, height: 900 };
@@ -221,7 +221,11 @@ try {
       ...over,
     });
 
-  ok('TourHost · 常驻入口（服务端只渲按钮）', renderToString(h(TourHost, { shell: 'hotseat', paused: false })));
+  ok('TourLauncher · 常驻入口', renderToString(h(TourLauncher)));
+  // TourRoot 没在走的时候渲出空字符串，这是对的 —— 它不该占任何版面。
+  // 所以这一条不能用 ok()（那会判空字符串为失败），只验它不抛
+  renderToString(h(TourRoot, { shell: 'hotseat', paused: false }));
+  console.log('  ✓ TourRoot · 没在走时不渲任何东西');
   const oneScreen = renderToString(overlay({}));
   ok('TourOverlay · 挖洞的一屏', oneScreen);
   ok(

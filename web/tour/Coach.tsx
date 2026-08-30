@@ -24,8 +24,7 @@ import { useState } from 'react';
 
 import { Rich } from '../components/Rich.tsx';
 import { COACH, TOUR_UI } from '../i18n/tour.ts';
-import { Spotlight } from './Tour.tsx';
-import { requestTour } from './bus.ts';
+import { requestSpotlight, requestTour } from './bus.ts';
 import { cardSelector } from './useAnchorRect.ts';
 
 /** 一件要定的事。**全部由调用方算好** —— 这一层不认识引擎 */
@@ -54,10 +53,17 @@ export type CoachProps = {
 
 export function Coach(props: CoachProps): React.JSX.Element {
   const [open, setOpen] = useState(true);
-  /** 正在把哪一张卡框出来。`null` = 没有 */
-  const [spot, setSpot] = useState<CoachTask | null>(null);
-
   const total = props.tasks.length;
+
+  /**
+   * 〔指给我看〕**只发一个请求，遮罩不在这里画**。
+   *
+   * 画遮罩的 `TourRoot` 挂在 `.app` 的直接子级 —— 因为这一块自己在 `.play-side` 里，
+   * 而任何祖先上的 `.某容器 button { … }` 都会顺手把遮罩里的按钮改样式。
+   * 引导第一版就是这么把〔下一步〕改成白字透明底的（见 Tour.tsx 头部）。
+   */
+  const spotlight = (t: CoachTask): void =>
+    requestSpotlight({ selector: cardSelector(t.index), copy: { title: t.title, body: t.why } });
 
   return (
     <div className="card side-card coach" data-tour="coach">
@@ -94,7 +100,7 @@ export function Coach(props: CoachProps): React.JSX.Element {
                     {t.index}. {t.title}
                     {t.anytime && <span className="badge anytime">{props.anytimeLabel}</span>}
                   </span>
-                  <button className="small" title={COACH.showTitle} onClick={() => setSpot(t)}>
+                  <button className="small" title={COACH.showTitle} onClick={() => spotlight(t)}>
                     {COACH.show}
                   </button>
                 </li>
@@ -118,14 +124,6 @@ export function Coach(props: CoachProps): React.JSX.Element {
             {TOUR_UI.replayIcon} {COACH.replay}
           </button>
         </>
-      )}
-
-      {spot !== null && (
-        <Spotlight
-          selector={cardSelector(spot.index)}
-          copy={{ title: spot.title, body: spot.why }}
-          onClose={() => setSpot(null)}
-        />
       )}
     </div>
   );

@@ -1,35 +1,59 @@
-// web/tour/bus.ts —— 「从头看一遍引导」这一下，从右栏传到页签行
+// web/tour/bus.ts —— 「按了这里，那边动起来」
 //
-// 引导的入口有两个，而**引导只能有一份**（两份 = 两层遮罩叠在一起）：
+// 引导层有三个发起点，而**遮罩只能有一份**（两份就是两层暗色叠在一起）：
 //
-//   · 页签行的〔新手引导〕按钮 —— 任何页签下都在，学生找得回来
-//   · 右栏「现在做什么」里的〔从头看一遍〕 —— 他真正会去看的那个地方
+//   · 页签行的〔? 新手引导〕按钮            → 从头走一遍
+//   · 右栏「现在做什么」的〔↻ 从头看一遍〕  → 从头走一遍
+//   · 右栏每一条后面的〔指给我看〕          → 单独框住某一张卡
 //
-// 两个入口分处组件树的两条枝（外壳 / 向导里），中间隔着 `Wizard`、`App`、`Online`
-// 三层。把 `startTour` 一路当 prop 传下去要动三个文件的签名，而且两套外壳各传一遍 ——
-// 传错一处的表现是「点了没反应」，没有报错。
+// 三者分处组件树的三条枝，而**画遮罩的那个组件挂在整棵树的根上**（见 Tour.tsx 里
+// 那段「为什么必须挂在根上」）。把回调一路当 prop 传要穿过 `App` / `Online` /
+// `Wizard` / `Coach` 四层、两套外壳各传一遍 ——
+// **而传错一处的表现是「点了没反应」，没有报错。**
 //
-// 十行的模块级订阅表更小也更好测：谁按都行，只有一个 `TourHost` 在听。
-// 不引任何库；这里没有状态，只有一组回调 —— 所以它不违反「引导改不了状态」那条纪律。
+// 二十行的模块级订阅表更小也更好测。这里没有游戏状态，只有一组回调，
+// 所以它不违反「引导改不了状态」那条纪律（`ci.sh` 第 ⑩ 条）。
 
-type Listener = () => void;
+import type { TourCopy } from '../i18n/tour.ts';
 
-const listeners = new Set<Listener>();
+/** 单独框住一块。`null` = 收起 */
+export type SpotlightRequest = {
+  /** CSS 选择器，用 `useAnchorRect.ts` 里那两个构造器拼 */
+  readonly selector: string;
+  readonly copy: TourCopy;
+};
 
-/** 请求从头开始走一遍引导。没有人在听（比如还没进对局）时静默丢掉 */
+type TourListener = () => void;
+type SpotlightListener = (req: SpotlightRequest | null) => void;
+
+const tourListeners = new Set<TourListener>();
+const spotlightListeners = new Set<SpotlightListener>();
+
+/** 请求从头走一遍引导。没有人在听（比如还没进对局）时静默丢掉 */
 export function requestTour(): void {
-  for (const listen of [...listeners]) listen();
+  for (const listen of [...tourListeners]) listen();
 }
 
-/** `TourHost` 挂载时订阅，卸载时退订。返回退订函数，直接给 useEffect 用 */
-export function onTourRequested(listener: Listener): () => void {
-  listeners.add(listener);
+export function onTourRequested(listener: TourListener): () => void {
+  tourListeners.add(listener);
   return () => {
-    listeners.delete(listener);
+    tourListeners.delete(listener);
+  };
+}
+
+/** 请求框住某一块；传 `null` 收起 */
+export function requestSpotlight(req: SpotlightRequest | null): void {
+  for (const listen of [...spotlightListeners]) listen(req);
+}
+
+export function onSpotlightRequested(listener: SpotlightListener): () => void {
+  spotlightListeners.add(listener);
+  return () => {
+    spotlightListeners.delete(listener);
   };
 }
 
 /** 只给测试用：当前有几个在听。一个都没有 = 入口按了会没反应 */
-export function listenerCount(): number {
-  return listeners.size;
+export function listenerCount(): { readonly tour: number; readonly spotlight: number } {
+  return { tour: tourListeners.size, spotlight: spotlightListeners.size };
 }

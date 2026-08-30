@@ -45,12 +45,40 @@
 // `.frozen-overlay` 是 `z-index: 9999`，讲师一点「全局冻结」它盖满全班的屏幕。
 // 引导的三层是 500/501/502 —— 老师冻结讲解时，学生看到的必须是「讲师正在讲解」。
 // 反过来，冻结期间引导**自动暂停**（`paused`），解冻后从原来那一步接着走。
+//
+// ---------------------------------------------------------------------------
+// ⚠️⚠️ 遮罩必须挂在 `.app` 的直接子级，**不能挂在页签行里** —— 这是第二个真 bug
+//
+// 第一版把 `TourHost`（按钮 + 遮罩）整个塞进了 `.tabs` 那一行。`position: fixed`
+// 让它在**几何上**跑到了正确的位置，于是看起来没问题 —— 但**层叠不是几何**：
+//
+//     .tabs button { border: none; background: none; }     ← (0,1,1)，且在文件后面
+//     button.primary { background: var(--accent); color: #fff; }  ← (0,1,1)，在前面，输
+//     button:hover:not(:disabled) { color: var(--accent); }       ← (0,2,1)，赢
+//
+// 于是气泡里的〔下一步〕拿到的是**透明底 + 白字**，在白色页签栏上是隐形的；
+// 鼠标一移上去，`:hover` 那条特异度更高，蓝字蓝边冒出来 ——
+// 使用者报的「看不见，鼠标放上去才看得到」就是这个。
+//
+// `position: fixed` 只把元素移出了**布局流**，没有把它移出**层叠上下文与选择器作用域**。
+// 这一条很容易忘，因为屏幕上它明明已经飘到别处去了。
+//
+// 所以组件拆成两半：
+//   · `TourLauncher` —— 那个按钮，留在页签行（它本来就该在那儿）
+//   · `TourRoot`     —— 全部遮罩，挂在 `.app` 直接子级，谁的 `X button` 都够不着
+// 两半靠 `bus.ts` 连起来。另外 CSS 侧还有一道 `.tour .tour-buttons button` 兜底。
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { Rich } from '../components/Rich.tsx';
 import { TOUR_TEXT, TOUR_UI, type TourCopy } from '../i18n/tour.ts';
-import { onTourRequested } from './bus.ts';
+import {
+  onSpotlightRequested,
+  onTourRequested,
+  requestSpotlight,
+  requestTour,
+  type SpotlightRequest,
+} from './bus.ts';
 import { blockers, placeBubble, type Rect, type Size } from './geometry.ts';
 import { stepsFor, type TourShell, type TourStep } from './steps.ts';
 import { anchorSelector, useAnchorRect } from './useAnchorRect.ts';
@@ -255,6 +283,25 @@ export type SpotlightProps = {
 };
 
 /**
+ * 常驻入口按钮。**只发一个请求，自己不画任何遮罩** —— 画遮罩的是 `TourRoot`。
+ *
+ * 它留在页签行里是对的（任何页签下都找得到），但也正因为在页签行里，
+ * 它自己会吃到 `.tabs button` 那条样式；`.tabs .tour-launch` 把它抢回来。
+ */
+export function TourLauncher(): React.JSX.Element {
+  return (
+    <button
+      className="small tour-launch no-print"
+      data-tour="tour-replay"
+      title={TOUR_UI.launchTitle}
+      onClick={requestTour}
+    >
+      {TOUR_UI.icon} {TOUR_UI.launch}
+    </button>
+  );
+}
+
+/**
  * 右栏「现在做什么」里每一条后面那个〔指给我看〕点出来的东西。
  *
  * 与整套引导共用同一层遮罩与同一套几何 —— 学生看到的是同一种视觉语言，
@@ -297,24 +344,26 @@ export function Spotlight(props: SpotlightProps): React.JSX.Element | null {
 // 驱动
 // ============================================================================
 
-export type TourHostProps = {
+export type TourRootProps = {
   readonly shell: TourShell;
   /** 冻结中。引导暂停但**不丢进度**，解冻后接着走 */
   readonly paused: boolean;
 };
 
 /**
- * 常驻入口 + 引导本体。两套外壳各挂一个，一行。
+ * 全部遮罩。**必须挂在 `.app` 的直接子级** —— 理由见文件头那段「⚠️⚠️」。
  *
- * 渲染出来永远至少有一个〔新手引导〕按钮 —— 它同时是最后一步的锚点，
- * 也是「还原卡把 localStorage 抹了之后学生还找得回引导」的那条路。
+ * 它不渲染任何常驻的可见元素（没在走的时候返回 `null`），
+ * 所以放在哪一行都不影响排版；影响的是**层叠与选择器作用域**，而那正是要躲开的东西。
  */
-export function TourHost(props: TourHostProps): React.JSX.Element {
+export function TourRoot(props: TourRootProps): React.JSX.Element | null {
   const [plan, setPlan] = useState<readonly TourStep[]>([]);
   /** `null` = 没在走 */
   const [index, setIndex] = useState<number | null>(null);
   /** 这一步要求的动作（点 / 填）做过了没有 */
   const [acted, setActed] = useState(false);
+  /** 右栏〔指给我看〕请求的单块高亮 */
+  const [spot, setSpot] = useState<SpotlightRequest | null>(null);
 
   const step = index === null ? undefined : plan[index];
   const canNext = step === undefined ? false : step.kind === 'look' || acted;
@@ -360,8 +409,12 @@ export function TourHost(props: TourHostProps): React.JSX.Element {
     setIndex((cur) => (cur === null || cur === 0 ? cur : cur - 1));
   }, []);
 
-  // 右栏「现在做什么」里那个〔从头看一遍〕。两个入口，一份引导 —— 见 bus.ts
-  useEffect(() => onTourRequested(start), [start]);
+  // 三个发起点、一份遮罩 —— 见 bus.ts
+  useEffect(() => onTourRequested(() => {
+    setSpot(null); // 从头走一遍时，先把「指给我看」收起来
+    start();
+  }), [start]);
+  useEffect(() => onSpotlightRequested(setSpot), []);
 
   // ------------------------------------------------------------------ 首次自动弹
   useEffect(() => {
@@ -431,34 +484,27 @@ export function TourHost(props: TourHostProps): React.JSX.Element {
 
   const copy = step === undefined ? undefined : TOUR_TEXT[step.id];
 
-  return (
-    <>
-      {/* ★ 常驻入口。`.tour-launch` 让它在页签行里认得出来 ——
-          第一版是一个灰扑扑的 .small，使用者说「跳过之后想再叫出来」，
-          说明它在那一排里根本没被当成一个入口 */}
-      <button
-        className="small tour-launch no-print"
-        data-tour="tour-replay"
-        title={TOUR_UI.launchTitle}
-        onClick={start}
-      >
-        {TOUR_UI.icon} {TOUR_UI.launch}
-      </button>
-      {live && index !== null && step !== undefined && copy !== undefined && viewport.width > 0 && (
-        <TourOverlay
-          copy={copy}
-          kind={step.kind}
-          hole={hole}
-          viewport={viewport}
-          progress={{ index, total: plan.length }}
-          canNext={canNext}
-          nextLabel={index + 1 >= plan.length ? TOUR_UI.done : TOUR_UI.next}
-          onNext={next}
-          onBack={index > 0 ? back : null}
-          onClose={close}
-          closeLabel={TOUR_UI.skip}
-        />
-      )}
-    </>
-  );
+  // 走引导的时候，「指给我看」让位 —— 两层遮罩叠在一起谁都看不清
+  const showTour = live && index !== null && step !== undefined && copy !== undefined && viewport.width > 0;
+  if (showTour && index !== null && step !== undefined && copy !== undefined) {
+    return (
+      <TourOverlay
+        copy={copy}
+        kind={step.kind}
+        hole={hole}
+        viewport={viewport}
+        progress={{ index, total: plan.length }}
+        canNext={canNext}
+        nextLabel={index + 1 >= plan.length ? TOUR_UI.done : TOUR_UI.next}
+        onNext={next}
+        onBack={index > 0 ? back : null}
+        onClose={close}
+        closeLabel={TOUR_UI.skip}
+      />
+    );
+  }
+  if (spot !== null && !props.paused) {
+    return <Spotlight selector={spot.selector} copy={spot.copy} onClose={() => requestSpotlight(null)} />;
+  }
+  return null;
 }

@@ -24,7 +24,7 @@ import { MoneyInput } from '../components/MoneyInput.tsx';
 import { T, MARKET_NAMES, PRODUCT_NAMES } from '../i18n/text.ts';
 import { Reports } from '../reports/Reports.tsx';
 import { ReviewCard } from '../reports/ReviewCard.tsx';
-import { TourHost } from '../tour/Tour.tsx';
+import { TourLauncher, TourRoot } from '../tour/Tour.tsx';
 import { Wizard } from '../wizard/Wizard.tsx';
 import { draftPick, hostCommand, openStream, standingsUrl, submitAds, submitQueue, type NetStatus } from './client.ts';
 import {
@@ -177,10 +177,8 @@ export function Online(props: OnlineProps): React.JSX.Element {
         ))}
         <span className="spacer" style={{ flex: 1 }} />
         <SeatBar room={room} me={props.seatId} />
-        {/* ⚠️ 冻结时引导必须让位：`.frozen-overlay` 是 z-index 9999，引导是 500 段。
-            老师冻结全班讲解的那一刻，学生该看到的是「讲师正在讲解」，不是引导气泡。
-            `paused` 只是收起来，进度留着，解冻后接着走 */}
-        <TourHost shell="online" paused={room.frozen} />
+        {/* 只有按钮能待在页签行里 —— 遮罩在下面（web/tour/Tour.tsx 头部那段「⚠️⚠️」） */}
+        <TourLauncher />
       </div>
 
       <div className="main">
@@ -248,6 +246,12 @@ export function Online(props: OnlineProps): React.JSX.Element {
           </>
         )}
       </div>
+
+      {/* ★ 引导遮罩挂在 `.app` 直接子级。
+          ⚠️ 冻结时它自动收起：`.frozen-overlay` 是 z-index 9999，引导是 500 段 ——
+          老师冻结全班讲解的那一刻，学生该看到的是「讲师正在讲解」。
+          `paused` 只是收起来，进度留着，解冻后从原来那一步接着走 */}
+      <TourRoot shell="online" paused={room.frozen} />
     </div>
   );
 }

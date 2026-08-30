@@ -28,7 +28,7 @@ import { Projector } from './net/Projector.tsx';
 import { Online } from './net/Online.tsx';
 import { Reports } from './reports/Reports.tsx';
 import { ReviewCard } from './reports/ReviewCard.tsx';
-import { TourHost } from './tour/Tour.tsx';
+import { TourLauncher, TourRoot } from './tour/Tour.tsx';
 import type { SeatSummary } from '../server/protocol.ts';
 import {
   canUndo,
@@ -533,8 +533,9 @@ export function HotSeatApp(): React.JSX.Element {
             </button>
           ))}
         </div>
-        {/* 新手引导。单机下没有冻结，所以 paused 恒假 */}
-        <TourHost shell="hotseat" paused={false} />
+        {/* 引导入口。⚠️ 只有按钮能待在这一行 —— 遮罩必须挂在 .app 直接子级，
+            否则它里面的按钮会吃到 `.tabs button` 的样式（web/tour/Tour.tsx 头部） */}
+        <TourLauncher />
         <button className="small" disabled={!canUndo(hs)} onClick={() => setHs(undoLast(hs))}>
           {T.wizard.undo}
         </button>
@@ -574,6 +575,10 @@ export function HotSeatApp(): React.JSX.Element {
           </div>
         )}
       </div>
+
+      {/* ★ 引导遮罩挂在这里 —— `.app` 的直接子级。
+          `position: fixed` 只把元素移出布局流，没有把它移出选择器作用域 */}
+      <TourRoot shell="hotseat" paused={false} />
     </div>
   );
 }
