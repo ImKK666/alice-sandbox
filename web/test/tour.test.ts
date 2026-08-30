@@ -18,7 +18,9 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { TOUR_TEXT, TOUR_UI } from '../i18n/tour.ts';
+import { COACH, TOUR_TEXT, TOUR_UI } from '../i18n/tour.ts';
+import { listenerCount, onTourRequested, requestTour } from '../tour/bus.ts';
+import { anchorSelector, cardSelector } from '../tour/useAnchorRect.ts';
 import {
   blockers,
   clamp,
@@ -276,8 +278,70 @@ test('要动手的步必须有锚点 —— 没有锚点就不知道让他点哪
 });
 
 test('引导自己的按钮文案齐全', () => {
-  for (const key of ['launch', 'next', 'back', 'skip', 'done', 'clickHint', 'inputHint'] as const) {
+  for (const key of ['launch', 'next', 'back', 'skip', 'done', 'gotIt', 'clickHint', 'inputHint'] as const) {
     assert.ok(String(TOUR_UI[key]).length > 0, `TOUR_UI.${key} 是空的`);
   }
   assert.equal(TOUR_UI.progress(3, 9), '3 / 9');
+});
+
+// ============================================================================
+// ④ 「现在做什么」与两个入口
+// ============================================================================
+
+test('★ 两个入口通到同一份引导 —— 按了没反应是这里最容易出的错', () => {
+  // 页签行那个按钮和右栏〔从头看一遍〕分处组件树的两条枝。
+  // 把 startTour 一路当 prop 传下去要动三个文件、两套外壳各传一遍，
+  // 而传错一处的表现是「点了没反应」，**没有报错**。所以走一张十行的订阅表，
+  // 并且在这里断言它真的接通。
+  assert.equal(listenerCount(), 0);
+
+  let fired = 0;
+  const off = onTourRequested(() => {
+    fired += 1;
+  });
+  assert.equal(listenerCount(), 1);
+  requestTour();
+  assert.equal(fired, 1);
+
+  off();
+  assert.equal(listenerCount(), 0);
+  // 没有人在听时静默丢掉，不能抛 —— 学生还没进对局就点了不该炸
+  assert.doesNotThrow(() => requestTour());
+  assert.equal(fired, 1);
+});
+
+test('「现在做什么」的每一条文案都在，且一个字都不说规则', () => {
+  for (const key of ['title', 'replay', 'show', 'nothing', 'footer', 'goOnHint'] as const) {
+    assert.ok(String(COACH[key]).length > 0, `COACH.${key} 是空的`);
+  }
+  assert.equal(COACH.lead(3).includes('3'), true);
+  assert.equal(COACH.queued(2).includes('2'), true);
+
+  // ★ 指引只指路，不替你拿主意。它一旦说「你现在应该先借钱」，
+  //   界面就有了第二份规则实现（web/README.md 头一条明令禁止）。
+  //   这里挡的是最容易漏进来的那几句祈使句。
+  const ADVICE = ['应该先', '建议你', '推荐', '最好先', '不要借', '一定要买'];
+  const texts = Object.values(COACH).map((v) => (typeof v === 'function' ? v(3) : String(v)));
+  for (const t of texts) {
+    for (const a of ADVICE) {
+      assert.ok(!t.includes(a), `「现在做什么」里出现了给建议的话：${t}`);
+    }
+  }
+});
+
+test('两套锚点各司其职，而且互不误伤', () => {
+  // data-tour       固定的十几个，有对照表，上面两条 grep 测试逐个对
+  // data-tour-card  按决策数量长出来的，对不上表 —— 所以用另一个属性名，
+  //                 混在一起会让「死锚点」那条测试永远红
+  assert.equal(anchorSelector('board'), '[data-tour="board"]');
+  assert.equal(cardSelector(2), '[data-tour-card="2"]');
+  assert.match(readFileSync('web/wizard/Wizard.tsx', 'utf8'), /data-tour-card=\{/);
+  assert.equal(anchorsInSource().has('card'), false, 'data-tour-card 被 data-tour 的扫描误收了');
+});
+
+test('引导收尾会介绍「现在做什么」—— 否则学生走完就再也找不到它', () => {
+  const ids = TOUR_STEPS.map((s) => s.id);
+  assert.ok(ids.includes('coach'), '引导里没有一步介绍常驻的指引面板');
+  // 它应当在最后几步：先教会怎么用，再说「以后忘了看哪儿」
+  assert.ok(ids.indexOf('coach') >= ids.length - 3);
 });

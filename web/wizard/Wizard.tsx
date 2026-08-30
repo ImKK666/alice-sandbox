@@ -46,6 +46,7 @@ import { Rich } from '../components/Rich.tsx';
 import { guideOf, isDecision } from '../i18n/guide.ts';
 import { T } from '../i18n/text.ts';
 import { withTransition } from '../board/animate.ts';
+import { Coach, type CoachTask } from '../tour/Coach.tsx';
 import { clearQueue, dequeue, enqueue, focusOf, skipGroup, submitGroup, type HotSeat } from '../state/hotseat.ts';
 import { panelFor } from './panels.tsx';
 
@@ -95,8 +96,11 @@ function Decision(props: {
   // 人话优先。万一哪个步漏了 guide（测试会红），退回流程表上的步名，不至于开天窗
   const title = guide !== undefined && isDecision(guide) ? guide.title : meta.name;
 
+  // `data-tour-card` 是右栏「现在做什么」里〔指给我看〕的落点，按序号取。
+  // 与 `data-tour` 分成两套属性：那一套是**固定的**十几个锚点，有 grep 测试逐个对；
+  // 这一套是**按数量长出来的**，对不上表，混在一起会让那条测试没法写
   return (
-    <section className="decision">
+    <section className="decision" data-tour-card={props.index}>
       <header>
         <span className="n">{props.index}</span>
         <h3>{title}</h3>
@@ -232,6 +236,29 @@ export function Wizard({ hs, setHs, onSubmitGroup, onSkipGroup, submitted, submi
       : focus.kind === 'yearStart'
         ? T.wizard.thisYearStart(decisions.length)
         : T.wizard.thisYearEnd;
+  const where =
+    focus.kind === 'quarter' ? T.hud.quarterOf(hs.game.quarter) : focus.kind === 'yearStart' ? T.hud.yearStart : T.hud.yearEnd;
+
+  /**
+   * 喂给右栏「现在做什么」的那张清单。
+   *
+   * **一个规则判断都没有**：标题来自人话层、「定了没有」来自本地排队里有没有这一步。
+   * 指引只重述屏幕上已有的东西 —— 它一旦开始说「你现在应该先借钱」，
+   * 界面就有了第二份规则实现（`web/README.md` 头一条）。
+   */
+  const tasks: readonly CoachTask[] = decisions.map((m, i) => ({
+    index: i + 1,
+    title: (() => {
+      const g = guideOf(m.phase, m.step);
+      return g !== undefined && isDecision(g) ? g.title : m.name;
+    })(),
+    why: (() => {
+      const g = guideOf(m.phase, m.step);
+      return g !== undefined && isDecision(g) ? g.why : '';
+    })(),
+    done: hs.queue.some((q) => q.action.step === m.step),
+    anytime: m.phase === 'quarter' && hs.rules.processFlow.quarterlyAnytimeSteps.includes(m.step),
+  }));
 
   const goOn = (): void => {
     if (onSubmitGroup !== undefined) return onSubmitGroup(group);
@@ -297,6 +324,15 @@ export function Wizard({ hs, setHs, onSubmitGroup, onSkipGroup, submitted, submi
       </div>
 
       <aside className="play-side">
+        {/* ★ 「现在做什么」放在右栏第一位。它回答的是每一季都会重新问一次的那句
+            「我现在到底该点哪个」—— 那是学生停下来的地方，不是盘面 */}
+        <Coach
+          where={`${T.hud.whenOf(hs.game.year, where)} · ${group.title}`}
+          tasks={tasks}
+          queued={hs.queue.length}
+          submitted={locked}
+          anytimeLabel={T.steps.anytimeBadge}
+        />
         {/* 盘面常驻。M4 那三周的筹码动画在这里才真正被看见 */}
         {!bigBoard && board}
         <AutoLog steps={group.autoSteps} />

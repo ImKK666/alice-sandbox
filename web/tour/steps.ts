@@ -59,6 +59,8 @@ export const TOUR_STEPS: readonly TourStep[] = [
   { id: 'auto', anchor: 'auto-log', kind: 'look' },
   { id: 'goon', anchor: 'go-on', kind: 'look' },
   { id: 'tabs', anchor: 'tabs', kind: 'look' },
+  // 收尾两屏是一对：先告诉他「以后忘了看哪儿」，再告诉他「引导本身怎么再叫出来」
+  { id: 'coach', anchor: 'coach', kind: 'look' },
   { id: 'again', anchor: 'tour-replay', kind: 'look' },
 ];
 

@@ -74,13 +74,18 @@ try {
   //   挂在「第一张卡」上，写法是 `props.index === 1 ? '…' : undefined` ——
   //   条件要是永远不成立（比如序号从 0 起算），源码 grep 照样过，
   //   而学生看到的是一个套在空气上的高亮框。这里查的是真的 HTML。
-  for (const anchor of ['decisions', 'decision-why', 'decision-form', 'board', 'auto-log', 'decided', 'go-on']) {
+  for (const anchor of ['decisions', 'decision-why', 'decision-form', 'board', 'auto-log', 'decided', 'go-on', 'coach']) {
     if (!wizardHtml.includes(`data-tour="${anchor}"`)) {
       console.error(`  ✗ 新手引导的锚点 ${anchor} 没有渲染出来（引导会指着空气）`);
       failed++;
     }
   }
-  console.log('  ✓ 新手引导锚点  主屏 7 个全部渲出来了');
+  // 「指给我看」按序号找第 n 张决策卡 —— 序号从 1 起，与卡片上那个圆圈同一个数
+  if (!wizardHtml.includes('data-tour-card="1"')) {
+    console.error('  ✗ 决策卡没有 data-tour-card 序号（右栏的〔指给我看〕会框不到东西）');
+    failed++;
+  }
+  console.log('  ✓ 新手引导锚点  主屏 8 个 + 决策卡序号全部渲出来了');
 
   // 逐组渲一遍：六个组的面板集合各不相同，只渲第一组等于只测了三分之一
   for (let i = 0; i < 6; i++) {
@@ -197,59 +202,69 @@ try {
   //   · click 有洞  —— **不渲「下一步」**，改渲那行「点亮着的那一块」
   //   · 无锚点      —— 不挖洞，整块压暗 + 气泡居中（开场那一屏）
   const { TourHost, TourOverlay } = await server.ssrLoadModule('/tour/Tour.tsx');
-  const { TOUR_STEPS } = await server.ssrLoadModule('/tour/steps.ts');
+  const { Coach } = await server.ssrLoadModule('/tour/Coach.tsx');
+  const { TOUR_TEXT, TOUR_UI } = await server.ssrLoadModule('/i18n/tour.ts');
   const viewport = { width: 1440, height: 900 };
-  const tourStep = (kind, anchored) =>
-    TOUR_STEPS.find((s) => s.kind === kind && (anchored ? s.anchor !== null : s.anchor === null));
+  const overlay = (over) =>
+    h(TourOverlay, {
+      copy: TOUR_TEXT.hud,
+      kind: 'look',
+      hole: { x: 980, y: 6, width: 380, height: 44 },
+      viewport,
+      progress: { index: 1, total: 14 },
+      canNext: true,
+      nextLabel: TOUR_UI.next,
+      onNext: noop,
+      onBack: noop,
+      onClose: noop,
+      closeLabel: TOUR_UI.skip,
+      ...over,
+    });
 
   ok('TourHost · 常驻入口（服务端只渲按钮）', renderToString(h(TourHost, { shell: 'hotseat', paused: false })));
-  ok(
-    'TourOverlay · 挖洞的一屏',
-    renderToString(
-      h(TourOverlay, {
-        step: tourStep('look', true),
-        index: 1,
-        total: 13,
-        hole: { x: 980, y: 6, width: 380, height: 44 },
-        viewport,
-        canNext: true,
-        onNext: noop,
-        onBack: noop,
-        onClose: noop,
-      }),
-    ),
-  );
+  const oneScreen = renderToString(overlay({}));
+  ok('TourOverlay · 挖洞的一屏', oneScreen);
   ok(
     'TourOverlay · 必须点才能过的一屏',
-    renderToString(
-      h(TourOverlay, {
-        step: tourStep('click', true),
-        index: 8,
-        total: 13,
-        hole: { x: 40, y: 620, width: 700, height: 120 },
-        viewport,
-        canNext: false,
-        onNext: noop,
-        onBack: noop,
-        onClose: noop,
-      }),
-    ),
+    renderToString(overlay({ copy: TOUR_TEXT.queue, kind: 'click', canNext: false })),
   );
   ok(
     'TourOverlay · 开场（无锚点，气泡居中）',
-    renderToString(
-      h(TourOverlay, {
-        step: tourStep('look', false),
-        index: 0,
-        total: 13,
-        hole: null,
-        viewport,
-        canNext: true,
-        onNext: noop,
-        onBack: noop,
-        onClose: noop,
-      }),
-    ),
+    renderToString(overlay({ copy: TOUR_TEXT.welcome, hole: null, progress: { index: 0, total: 14 } })),
+  );
+
+  // ★ 回归：**气泡在量到自己多高之前不许显示。**
+  //
+  // 第一版把高度放在 state 里、用 useEffect 事后纠正，于是每换一屏都有一帧是按
+  // 上一屏的高度摆的 —— 底下那行按钮被顶到视口外面，学生看到的是
+  // 「下一步按钮不见了，鼠标晃到那儿才冒出来」。
+  //
+  // 服务端渲染没有布局阶段，所以首帧必然是「还没量过」那个状态 ——
+  // 这恰好让这条不变量变得可断言：首屏 HTML 里必须带 visibility:hidden。
+  if (!/class="tour-bubble"[^>]*visibility:hidden/.test(oneScreen.replace(/\s*;\s*/g, ';'))) {
+    console.error('  ✗ 气泡在量到尺寸之前就显示了 —— 会出现一帧摆错位置的气泡（按钮被顶出视口）');
+    failed++;
+  } else {
+    console.log('  ✓ 气泡量到尺寸之前不显示（回归：下一步按钮被顶出视口）');
+  }
+
+  // 「现在做什么」：三种状态各一遍 —— 有事要定 / 全定完了 / 这一组不用动手
+  const tasks = [
+    { index: 1, title: '这一季要不要借钱周转', why: '短期贷款借一年。', done: false, anytime: false },
+    { index: 2, title: '买原料', why: '原料不是下单就到。', done: true, anytime: false },
+    { index: 3, title: '紧急采购', why: '应急通道。', done: false, anytime: true },
+  ];
+  ok(
+    'Coach · 现在做什么（3 件事，定了 1 件）',
+    renderToString(h(Coach, { where: '第 1 年 · 第 1 季 · 融资', tasks, queued: 1, submitted: false, anytimeLabel: '随时' })),
+  );
+  ok(
+    'Coach · 这一组不用你动手',
+    renderToString(h(Coach, { where: '第 1 年 · 年末', tasks: [], queued: 0, submitted: false, anytimeLabel: '随时' })),
+  );
+  ok(
+    'Coach · 已交，等别队（联机）',
+    renderToString(h(Coach, { where: '第 2 年 · 第 3 季 · 生产', tasks, queued: 3, submitted: true, anytimeLabel: '随时' })),
   );
 
   // 冻结遮罩：M5 验收第 5 条要它在一秒内出现在 30 块屏幕上，那它先得渲得出来
