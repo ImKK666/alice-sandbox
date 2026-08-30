@@ -972,3 +972,19 @@ tr.cell-wrong-row > td { background: var(--bad-soft); }
 @media (prefers-reduced-motion: reduce) {
   .tour-hole, .tour-bubble { transition: none; }
 }
+
+/* 决策卡里展开的「详细规则」。
+   ⚠️ `white-space: pre-line` 是必需的：`guide.detail()` 用 `\n` 分行，
+   而 `<Rich>` 只认 `**加粗**`，不认换行 —— 少了这一条，四五条规则会挤成一坨。 */
+.decision .detail {
+  margin: 8px 0 0 31px;
+  padding: 9px 12px;
+  white-space: pre-line;
+  font-size: 12.5px;
+  line-height: 1.85;
+  color: var(--ink-soft);
+  background: var(--paper-tint);
+  border-left: 3px solid var(--line);
+  border-radius: var(--r-sm);
+}
+.decision .detail strong { color: var(--ink); }

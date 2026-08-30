@@ -14,6 +14,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import type { Rate } from '../../engine/money.ts';
+import { RULES, type Rules } from '../../engine/rules.ts';
 import { ALL_STEPS, QUARTER, YEAR_END, YEAR_START } from '../../engine/steps/index.ts';
 import type { StepMeta } from '../../engine/steps/kit.ts';
 import { MEETING_STEPS, PANEL_KEYS } from '../wizard/registry.ts';
@@ -125,12 +127,122 @@ test('人话里不许出现文档引用、决策记录编号或步号 —— 那
   const banned = [/\.md/, /§/, /（D\d/, /\(D\d/, /\bS\d{3}\b/, /第 \d+ 步/];
   const bad: string[] = [];
   for (const [key, g] of Object.entries(GUIDE)) {
-    const text = isDecision(g) ? `${g.title} ${g.why}` : g.did;
+    // ★ 展开的「详细规则」也算人话 —— 它原来点开是 `02-核心玩法.md §五 · S030`，
+    //   使用者说「点开又是给你看的，不是给玩家学员看的了」。这条守的就是别漂回去
+    const text = isDecision(g) ? `${g.title} ${g.why} ${g.detail(RULES)}` : g.did;
     for (const re of banned) {
       if (re.test(text)) bad.push(`${key}：命中 ${String(re)}`);
     }
   }
   assert.deepEqual(bad, [], `人话里混进了开发者的话：\n  ${bad.join('\n  ')}`);
+});
+
+// ---------------------------------------------------------------------------
+// 详细规则：说这条规则怎么算，而且数字必须来自规则表
+// ---------------------------------------------------------------------------
+
+/**
+ * 把规则表里所有**数字**换掉，字符串和布尔量原样保留。
+ *
+ * 只动数字，是为了让下面那条测试测的确实是「数字有没有从配置里取」——
+ * 顺手把标签也改掉的话，只印了产线名的说明也会「通过」。
+ */
+function scrambleNumbers<T>(node: T): T {
+  if (typeof node === 'number') return (node * 3 + 1) as unknown as T;
+  if (Array.isArray(node)) return node.map(scrambleNumbers) as unknown as T;
+  if (node !== null && typeof node === 'object') {
+    const obj = node as Record<string, unknown>;
+    // 利率是 {num, den}，得整体换成一个**不等值**的分数：×3/×2 保证约分后不同
+    if (Object.keys(obj).length === 2 && typeof obj.num === 'number' && typeof obj.den === 'number') {
+      return { num: obj.num * 2 + 1, den: obj.den * 2 } as unknown as T;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) out[k] = scrambleNumbers(v);
+    return out as T;
+  }
+  return node;
+}
+
+test('每一个决策步都有「详细规则」，而且真的说了点什么', () => {
+  const missing: string[] = [];
+  for (const s of ALL_STEPS) {
+    const g = guideOf(s.meta.phase, s.meta.step);
+    if (g === undefined || !isDecision(g)) continue;
+    const text = g.detail(RULES);
+    if (text.trim().length < 60) missing.push(`${s.meta.phase}:${s.meta.step} ${s.meta.name}（太短）`);
+    // 每行以「· 」起头，`.detail` 那条 CSS 靠 pre-line 分行
+    if (!text.startsWith('· ')) missing.push(`${s.meta.phase}:${s.meta.step}（不是逐条的）`);
+  }
+  assert.deepEqual(missing, [], `这些步的详细规则没写好：\n  ${missing.join('\n  ')}`);
+});
+
+test('详细规则会跟着规则表变（粗筛：整段一个数都不引用的直接抓出来）', () => {
+  const alt = scrambleNumbers(RULES);
+  const frozen: string[] = [];
+  for (const s of ALL_STEPS) {
+    const g = guideOf(s.meta.phase, s.meta.step);
+    if (g === undefined || !isDecision(g)) continue;
+    const real = g.detail(RULES);
+    if (!/\d/.test(real)) continue; // 纯文字的说明没有数可对，跳过
+    if (g.detail(alt) === real) frozen.push(`${s.meta.phase}:${s.meta.step} ${s.meta.name}`);
+  }
+  assert.deepEqual(frozen, [], `这些步的详细规则一个配置里的数都没引用：\n  ${frozen.join('\n  ')}`);
+});
+
+/**
+ * ★ 逐条指名：每一步点一个**这一步非说不可的数**，只改那一个，文字必须跟着变。
+ *
+ * 上面那条粗筛不够 —— 一段里只要还有别的数是活的，整段就"变了"，
+ * 于是把利率写死成「年息 5%」照样能过。**这是这条测试自己被注入假违规抓出来的。**
+ *
+ * 写死的代价是实打实的：讲师控台把起借额从 10W 改成 1W，卡上那行字还写着 10W，
+ * **并且不会报错** —— 学生照着算，算完发现对不上账。
+ */
+const RATE: Rate = { num: 2, den: 7 };
+const ODD_FEN = 12_345;
+const ODD_N = 7;
+
+const NAMED: readonly { readonly key: string; readonly what: string; readonly patch: (r: Rules) => Rules }[] = [
+  { key: 'yearStart:3', what: '广告解锁年份', patch: (r) => ({ ...r, markets: { ...r.markets, local: { ...r.markets.local, adUnlockYear: ODD_N } } }) },
+  { key: 'yearStart:8', what: '长贷利率', patch: (r) => ({ ...r, loans: { ...r.loans, longTermRate: RATE } }) },
+  { key: 'quarter:3', what: '短贷利率', patch: (r) => ({ ...r, loans: { ...r.loans, shortTermRate: RATE } }) },
+  { key: 'quarter:5', what: '原料提前期', patch: (r) => ({ ...r, materials: { ...r.materials, R1: { ...r.materials.R1, leadTimeQuarters: ODD_N } } }) },
+  { key: 'quarter:6', what: '厂房买价', patch: (r) => ({ ...r, factories: { ...r.factories, large: { ...r.factories.large, buyPriceFen: ODD_FEN } } }) },
+  { key: 'quarter:8', what: '自动线购置费', patch: (r) => ({ ...r, lines: { ...r.lines, automatic: { ...r.lines.automatic, purchaseCostFen: ODD_FEN } } }) },
+  { key: 'quarter:9', what: '紧急采购倍数', patch: (r) => ({ ...r, emergencyPurchase: { ...r.emergencyPurchase, priceMultiplier: ODD_N } }) },
+  { key: 'quarter:10', what: '每线批量', patch: (r) => ({ ...r, lineRules: { ...r.lineRules, batchSizePerLine: ODD_N } }) },
+  { key: 'quarter:12', what: '违约罚率', patch: (r) => ({ ...r, penalties: { ...r.penalties, orderDefaultRate: RATE } }) },
+  { key: 'quarter:13', what: 'P3 研发期数', patch: (r) => ({ ...r, products: { ...r.products, P3: { ...r.products.P3, devQuarters: ODD_N } } }) },
+  { key: 'quarter:14', what: '卖厂房的应收期数', patch: (r) => ({ ...r, liquidation: { ...r.liquidation, factorySaleReceivableTerms: ODD_N } }) },
+  { key: 'quarter:15', what: 'ISO 每期费用', patch: (r) => ({ ...r, iso: { ...r.iso, costPerPhaseFen: ODD_FEN } }) },
+  { key: 'quarter:17', what: '原料回收单价', patch: (r) => ({ ...r, liquidation: { ...r.liquidation, sellMaterialUnitPriceFen: ODD_FEN } }) },
+  { key: 'quarter:18', what: '厂房贴现率', patch: (r) => ({ ...r, liquidation: { ...r.liquidation, factoryDiscountRate: RATE } }) },
+  { key: 'quarter:19', what: '应收贴现率', patch: (r) => ({ ...r, receivables: { ...r.receivables, discountRate: RATE } }) },
+];
+
+test('★ 详细规则里点名的那几个数，一个都不许写死', () => {
+  const frozen: string[] = [];
+  for (const { key, what, patch } of NAMED) {
+    const parts = key.split(':');
+    const g = guideOf(parts[0] ?? '', Number(parts[1]));
+    assert.ok(g !== undefined && isDecision(g), `${key} 不是决策步，这张表写错了`);
+    if (g.detail(patch(RULES)) === g.detail(RULES)) frozen.push(`${key} 的「${what}」`);
+  }
+  assert.deepEqual(frozen, [], `这些数字被写死在文案里了：\n  ${frozen.join('\n  ')}`);
+});
+
+test('这张点名表盖住了每一个决策步 —— 漏一个就等于那一步没被查', () => {
+  const named = new Set(NAMED.map((n) => n.key));
+  const uncovered: string[] = [];
+  for (const s of ALL_STEPS) {
+    const g = guideOf(s.meta.phase, s.meta.step);
+    if (g === undefined || !isDecision(g)) continue;
+    const key = `${s.meta.phase}:${s.meta.step}`;
+    // quarter:4 是纯文字说明（讲「下单时不付、到货才付」这件事），没有数可点
+    if (key === 'quarter:4') continue;
+    if (!named.has(key)) uncovered.push(`${key} ${s.meta.name}`);
+  }
+  assert.deepEqual(uncovered, [], `这些决策步没进点名表：\n  ${uncovered.join('\n  ')}`);
 });
 
 test('术语解释不用术语解释术语 —— 那是最常见的失败方式', () => {

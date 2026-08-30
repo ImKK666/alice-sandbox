@@ -152,8 +152,11 @@ export const T = {
     yourCompany: '你的公司',
     boardBig: '放大盘面',
     boardSmall: '缩小',
-    showRule: '这条规则出自哪里？',
-    hideRule: '收起',
+    // ⚠️ 这两条原来是「这条规则出自哪里？」/「收起」，点开是文档名与幻灯片号。
+    //    使用者的原话：「点开又是给你看的，不是给玩家学员看的了。」
+    //    现在点开的是**这条规则怎么算**（guide.detail），出处退到讲师开关后面。
+    showRule: '这一步的详细规则 ▾',
+    hideRule: '收起详细规则 ▴',
 
     noDecisions: '这一步这一季用不上',
     clearPending: '全部撤掉',

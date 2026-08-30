@@ -123,17 +123,29 @@ function Decision(props: {
         )}
       </div>
 
-      {/* 规则依据。默认收着 —— 学生不需要，但会计课上老师要，所以不能删。
-          讲师控台上有一个全班开关（props.showWhy），打开之后默认展开 */}
-      {(props.showWhy || why) && (
+      {/* ⚠️ 这个折叠原来写的是「这条规则出自哪里？」，点开是
+          `文档：02-核心玩法.md §五 · 出处：S030`。使用者的原话：
+          **「点开又是给你看的，不是给玩家学员看的了。」**
+
+          现在点开的是**这条规则怎么算**（`guide.detail`，全部参数从 rules 里取）。
+          文档出处没有删，它退到讲师控台那个全班开关后面 ——
+          上会计课要引 PPT 页码时打开，默认不出现在学生面前。 */}
+      {guide !== undefined && isDecision(guide) && (
+        <>
+          {why && (
+            <div className="detail">
+              <Rich text={guide.detail(hs.rules)} />
+            </div>
+          )}
+          <button className="linky" onClick={() => setWhy(!why)}>
+            {why ? T.wizard.hideRule : T.wizard.showRule}
+          </button>
+        </>
+      )}
+      {props.showWhy && (
         <p className="source">
           {T.steps.doc}：{meta.doc} · {T.steps.source}：{meta.source}
         </p>
-      )}
-      {!props.showWhy && (
-        <button className="linky" onClick={() => setWhy(!why)}>
-          {why ? T.wizard.hideRule : T.wizard.showRule}
-        </button>
       )}
     </section>
   );
