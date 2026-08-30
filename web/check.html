@@ -12,6 +12,10 @@
       .ok { color: #0a7d28; font-weight: bold; }
       .bad { color: #b00020; font-weight: bold; }
       .sample { font-size: 22px; border: 1px solid #ddd; padding: 12px; margin: 8px 0; }
+      /* 报表的金额列是**右对齐**的。样张左对齐的话，末行「−56」会贴在左边，
+         看起来「不齐」——而那是样张自己的问题，不是这台机器的问题。
+         宽度卡死一个值，右边缘才有一条可以拿眼睛比的线。 */
+      .ruler { width: 14ch; text-align: right; }
       .tnum { font-family: Consolas, ui-monospace, "Microsoft YaHei", sans-serif; font-variant-numeric: tabular-nums; }
       .cjk { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; }
       /* 打印用的宋体样张（M8 验收第 2 条：三张报表「宋体 9~10pt」）。
@@ -51,14 +55,24 @@
     <div class="sample cjk">企业经营模拟沙盘 · 综合费用表 · 设备维护费 · 应收款贴现</div>
 
     <h2>金额列数字宽度（必须每列对齐）</h2>
-    <div class="sample tnum">
+    <p>上面那张表里「金额列等宽数字」一行已经由机器判过了。下面是给眼睛看的对照，
+      <b>右对齐</b>——报表里的金额列就是右对齐的，个位对个位。</p>
+    <div class="sample tnum ruler">
       1,111<br />
       8,888<br />
       1,234<br />
       −56
     </div>
-    <p>上面四行的每一位数字必须严格上下对齐。不齐说明这台机器上 tabular-nums 没生效——
-      检查金额列的字体栈有没有把带 tnum 的西文字体放在中文字体<b>前面</b>。</p>
+    <p>四行的<b>右边缘</b>必须齐平，且每一位数字上下对齐（末行短，只需个位对个位）。
+      下面这三行更直接：数字全不一样，但三行必须<b>一样长</b>——</p>
+    <div class="sample tnum ruler">
+      1111111111<br />
+      8888888888<br />
+      1234567890
+    </div>
+    <p>三行长短不一说明这台机器上数字不等宽——检查金额列的字体栈有没有把带 tnum
+      的西文字体放在中文字体<b>前面</b>（微软雅黑和宋体都不含 tnum 特性表，
+      排在前面时 <code>font-variant-numeric</code> 是个空操作，而且<b>失败无声</b>）。</p>
 
     <h2>报表打印样张（Ctrl+P 出一张纸再看）</h2>
     <p>M8 验收第 2 条要的是<b>纸上的效果</b>：宋体 9~10pt、金额列每一位对齐、跨页表头重复。
@@ -139,6 +153,46 @@
           got
         );
       }
+
+      // ---- 金额列数字到底等不等宽（R5）
+      //
+      // 这条本来是让人**肉眼看**四行样张对不对齐的。两个问题：
+      //   ① 样张左对齐，末行短，看起来永远「不齐」—— 那是样张的毛病不是机器的
+      //   ② 「对齐」这件事没做过排版的人不知道该看哪里
+      // 所以改成量：同样十位、数字全不同的两串，宽度必须一模一样。
+      //
+      // ⚠️ 不能用 canvas.measureText —— canvas 不认 font-variant-numeric，
+      //    量出来的是「这个字体本来等不等宽」，而不是「tnum 生效了没有」。
+      //    必须真的塞进 DOM 里量。
+      function widthOf(text, cls) {
+        var el = document.createElement('span');
+        el.className = cls;
+        el.style.position = 'absolute';
+        el.style.visibility = 'hidden';
+        el.style.whiteSpace = 'pre';
+        el.style.fontSize = '32px';
+        el.textContent = text;
+        document.body.appendChild(el);
+        var w = el.getBoundingClientRect().width;
+        el.parentNode.removeChild(el);
+        return w;
+      }
+      var wOne = widthOf('1111111111', 'tnum');
+      var wEight = widthOf('8888888888', 'tnum');
+      var even = Math.abs(wOne - wEight) < 0.5;
+      add(
+        '金额列等宽数字（R5）',
+        '十个 1 宽 ' + wOne.toFixed(1) + ' px，十个 8 宽 ' + wEight.toFixed(1) + ' px'
+          + (even ? '' : '——报表金额列会「看起来差不多但就是不齐」'),
+        even
+      );
+      // 对照组：正文字体本来就是不等宽的。两边都「等宽」说明整页回退成了等宽字体，
+      // 那时上面那条通过也说明不了什么 —— 把对照值摆出来，结果才读得懂
+      add(
+        '对照 · 正文字体的数字宽度',
+        widthOf('1111111111', 'cjk').toFixed(1) + ' px / ' + widthOf('8888888888', 'cjk').toFixed(1) + ' px',
+        null
+      );
 
       document.getElementById('report').innerHTML =
         '<tr><th>项目</th><th>值</th><th>判定</th></tr>' + rows.join('');
