@@ -99,32 +99,64 @@
         );
       }
 
+      // ---- 这是台什么机器
+      //
+      // ⚠️ 早先这一段是按「机房 Windows 机」写死的：只认 Chromium 版本号、
+      //    只探测微软雅黑 / 宋体 / Consolas。**那是一个没跟使用者确认过的假设。**
+      //    在 Mac 上它会报三条红色，而那三条红色全是假的 —— 那台机器上
+      //    苹方、宋体-简、SF Mono 一个不缺，字体栈的回退项正是为它们准备的。
+      //    自检页误报比不报更坏：它会让人去修一个不存在的问题。
+      //
+      //    所以现在报的是**这台机器实际用上了什么**，不是「某个 Windows 字体在不在」。
       var ua = navigator.userAgent;
       var isIE = /MSIE |Trident\//.test(ua);
+      var isWin = /Windows/.test(ua);
+      var isMac = /Mac OS X|Macintosh/.test(ua);
       add('User-Agent', ua, null);
-      add('IE 内核', isIE ? '是——请切换到极速模式' : '否', !isIE);
+      add('系统', isWin ? 'Windows' : isMac ? 'macOS' : '其他', null);
+      // IE 内核只在 Windows 上可能出现。别的系统显示「不适用」，不占一个判定位
+      add('IE 内核', isIE ? '是——请切换到极速模式' : isWin ? '否' : '不适用（非 Windows）', isIE ? false : null);
 
-      var m = /(Chrome|CriOS)\/(\d+)/.exec(ua);
-      var chromeVer = m ? parseInt(m[2], 10) : 0;
-      add('Chromium 版本', chromeVer || '未识别', chromeVer === 0 ? null : chromeVer >= 114);
+      // 两条并行的浏览器门槛。Safari 与 Chromium 都是一等目标：
+      //   Chromium ≥ 114 —— View Transitions 从这一版起有
+      //   Safari   ≥ 15  —— aspect-ratio（盘面 94 格靠它锁比例）从这一版起有。
+      //                     View Transitions 要 Safari 18，没有也只是没有过场动画，
+      //                     animate.ts 一直是特性检测 + 降级的（M4 验收第 4 条）
+      var mChrome = /(?:Chrome|CriOS|Edg)\/(\d+)/.exec(ua);
+      var mSafari = /Version\/(\d+)[\d.]* .*Safari\//.exec(ua);
+      if (mChrome) {
+        var chromeVer = parseInt(mChrome[1], 10);
+        add('浏览器 · Chromium 内核', chromeVer, chromeVer >= 114);
+      } else if (mSafari) {
+        var safariVer = parseInt(mSafari[1], 10);
+        add('浏览器 · Safari', safariVer, safariVer >= 15);
+      } else {
+        add('浏览器', '未识别（不是 Chromium 也不是 Safari）', null);
+      }
 
       add('窗口宽度', window.innerWidth + ' px', window.innerWidth >= 1280);
       add('屏幕分辨率', screen.width + ' × ' + screen.height, null);
       add('devicePixelRatio', window.devicePixelRatio, null);
 
-      add('View Transitions API', document.startViewTransition ? '支持' : '不支持（会降级为瞬间切换）', null);
-      add('CSS :has()', CSS.supports && CSS.supports('selector(:has(*))') ? '支持' : '不支持', null);
+      add('View Transitions API', document.startViewTransition ? '支持' : '不支持（会降级为瞬间切换，功能不受影响）', null);
+      // 盘面 94 格是百分比坐标 + 锁死长宽比，这一条不支持的话格子会变形
+      var hasAR = CSS.supports && CSS.supports('aspect-ratio', '3 / 2');
+      add('CSS aspect-ratio（盘面锁比例）', hasAR ? '支持' : '不支持——盘面格子会变形', hasAR);
       add('ES modules', 'noModule' in document.createElement('script') ? '支持' : '不支持', 'noModule' in document.createElement('script'));
 
       var canDownload = 'download' in document.createElement('a');
       add('&lt;a download&gt; 导出', canDownload ? '支持' : '不支持', canDownload);
       add('secure context', window.isSecureContext ? '是' : '否（http 明文，剪贴板 API 不可用）', null);
 
-      // ---- 字体在不在（M8 验收第 2 条）
+      // ---- 三条字体栈，各自实际落在了哪一个字体上（M8 验收第 2 条）
       //
-      // 三条字体栈里排在最前面的那个字体如果这台机器上没有，页面**不会报错**，
-      // 只会悄悄回退到下一个 —— 于是「宋体 9~10pt」变成了黑体，
-      // 「金额列等宽」变成了不等宽。这类失败在 Mac 上测不出来，只能在机房这台机器上问一句。
+      // 字体栈里排在前面的字体这台机器上没有的话，页面**不会报错**，只会悄悄回退。
+      // 要紧的不是「微软雅黑在不在」——那是个 Windows 问题——
+      // 而是「回退到最后，正文还是不是无衬线中文、报表还是不是宋体、金额列还是不是等宽」。
+      //
+      // 所以这里逐个走一遍栈，报出**第一个真的存在的**那个。
+      // 三条栈的定义与 styles.css 的 --font-text / --font-print-text / --font-money 一一对应，
+      // 改那边记得改这边（这一页刻意不依赖构建，所以只能靠这句注释）。
       //
       // 做法：拿一个肯定不存在的字体量一次文字宽度当基准，再用目标字体量一次。
       // 宽度不同 = 目标字体真的被用上了。
@@ -140,17 +172,21 @@
           return null;
         }
       }
-      var fonts = [
-        ['微软雅黑（界面正文）', 'Microsoft YaHei'],
-        ['宋体（报表打印）', 'SimSun'],
-        ['Consolas（金额列等宽）', 'Consolas'],
+      var STACKS = [
+        ['界面正文（无衬线中文）', ['Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', 'Source Han Sans SC', 'Noto Sans CJK SC']],
+        ['报表打印（宋体，M8 验收第 2 条）', ['SimSun', '宋体', 'Songti SC', 'Source Han Serif SC', 'Noto Serif CJK SC']],
+        ['金额列等宽（R5）', ['Consolas', 'SF Mono', 'Menlo', 'Monaco', 'DejaVu Sans Mono']],
       ];
-      for (var i = 0; i < fonts.length; i++) {
-        var got = hasFont(fonts[i][1]);
+      for (var i = 0; i < STACKS.length; i++) {
+        var stack = STACKS[i][1];
+        var used = null;
+        for (var j = 0; j < stack.length; j++) {
+          if (hasFont(stack[j]) === true) { used = stack[j]; break; }
+        }
         add(
-          '字体 · ' + fonts[i][0],
-          got === null ? '测不出来' : got ? '已安装' : '没有——会静默回退到下一个',
-          got
+          '字体 · ' + STACKS[i][0],
+          used === null ? '整条栈一个都没有，会落到系统默认字体' : '实际用的是 ' + used,
+          used !== null
         );
       }
 
