@@ -59,6 +59,13 @@
   --scrim: rgba(26, 26, 26, 0.8);
   --frozen-scrim: rgba(17, 24, 28, 0.86);
 
+  /* 新手引导：压暗层 + 高亮框。
+     压暗到 0.62 是有理由的 —— 再深一点，洞外面那些「等会儿要讲到的东西」
+     就彻底看不见了，学生失去方位感；再浅一点，洞就不再显眼。 */
+  --tour-scrim: rgba(16, 22, 27, 0.62);
+  --tour-ring: #ffcc4d;
+  --shadow-tour: 0 10px 30px rgba(0, 0, 0, 0.3);
+
   /* ------------------------------------------------------------ 实体盘的调色板
    *
    * ★ 这一段是**盘面资产**，与 `board/board-layout.ts` 的 94 个坐标同一性质：
@@ -225,6 +232,9 @@ label { display: inline-flex; align-items: center; gap: 6px; }
   background: var(--line-soft); overflow: hidden;
 }
 .hud .progress-fill { display: block; height: 100%; background: var(--accent); }
+/* 三个数包成一组，好让新手引导一次框住它们。间距与顶栏其余部分一致，
+   所以包起来之后看不出区别 —— 但 getBoundingClientRect 量得到了 */
+.hud-stats { display: flex; align-items: center; gap: 18px; }
 .hud .stat { display: flex; flex-direction: column; line-height: 1.25; }
 .hud .stat .k { font-size: 11px; color: var(--ink-faint); }
 .hud .stat .v { font-family: var(--font-money); font-variant-numeric: tabular-nums; font-weight: 600; }
@@ -809,3 +819,82 @@ tr.cell-wrong-row > td { background: var(--bad-soft); }
   background: var(--proj-scrim);
 }
 .projector-frozen h1 { font-size: 8vw; letter-spacing: 1vw; }
+
+/* ==========================================================================
+   新手引导（第十轮）
+   ==========================================================================
+
+   ⚠️ 层级三行，一起读：
+
+       500  .tour-block   透明挡板 —— 洞外面点不动
+       501  .tour-hole    遮罩 + 高亮框 —— 看得见的那一层，pointer-events: none
+       502  .tour-bubble  气泡 —— 要能点
+
+   全部**低于** .frozen-overlay 的 9999：讲师一冻结，学生该看到的是
+   「讲师正在讲解」，不是一个引导气泡。这不是审美，是 M5 那条验收的意思。
+   （引导在冻结期间还会自己收起来，见 Tour.tsx 的 paused） */
+
+/* 挡板：视口减去洞的那四块，全透明。
+   它们只负责挡点击 —— 拼接的缝在这里无所谓，因为看不见。
+   看得见的遮罩是下面那**一整块** box-shadow，不拼，所以移动时不会露缝。 */
+.tour-block { position: fixed; z-index: 500; }
+
+/* ★ 挖洞就这一行 box-shadow。
+   一个元素同时给到：整块遮罩、矩形高亮框、圆角、平滑移动。
+   pointer-events: none 是关键 —— 洞里那个按钮照常能点，
+   而「必须点它才能过」的那种步，靠的就是这一条。 */
+.tour-hole {
+  position: fixed;
+  z-index: 501;
+  border-radius: var(--r-lg);
+  box-shadow: 0 0 0 9999px var(--tour-scrim);
+  outline: 2px solid var(--tour-ring);
+  pointer-events: none;
+  transition: left 200ms ease, top 200ms ease, width 200ms ease, height 200ms ease;
+}
+
+/* 没有锚点的那几屏（开场）：整块压暗，不挖洞 */
+.tour-scrim { position: fixed; inset: 0; z-index: 501; background: var(--tour-scrim); pointer-events: none; }
+
+.tour-bubble {
+  position: fixed;
+  z-index: 502;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  padding: 14px 16px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--tour-ring);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-tour);
+  transition: left 160ms ease, top 160ms ease;
+}
+.tour-bubble:focus { outline: none; }
+.tour-head { display: flex; align-items: baseline; gap: 8px; }
+.tour-head h4 { margin: 0; font-size: 15px; }
+.tour-no {
+  font-family: var(--font-money);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+.tour-body { margin: 8px 0 0; font-size: 13px; line-height: 1.7; color: var(--ink-soft); }
+.tour-body strong { color: var(--ink); }
+
+/* 「轮到你动手了」那一行。用 accent 的底，和正文拉开 —— 它不是说明，是指令 */
+.tour-act {
+  margin: 10px 0 0;
+  padding: 6px 9px;
+  font-size: 12.5px;
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+  border-radius: var(--r-sm);
+}
+.tour-buttons { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+
+/* 减少动效：晕动症之外，投影仪上滑来滑去的框也确实更难跟 */
+@media (prefers-reduced-motion: reduce) {
+  .tour-hole, .tour-bubble { transition: none; }
+}

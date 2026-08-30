@@ -20,6 +20,7 @@ import { MEETING_STEPS, PANEL_KEYS } from '../wizard/registry.ts';
 import { GUIDE, guideOf, isDecision } from '../i18n/guide.ts';
 import { T } from '../i18n/text.ts';
 import { TERMS } from '../i18n/terms.ts';
+import { TOUR_TEXT, TOUR_UI } from '../i18n/tour.ts';
 
 type Entry = { readonly phase: string; readonly meta: StepMeta };
 
@@ -153,6 +154,9 @@ test('★ 学生看得到的文案里，一个文档引用 / 幻灯片号 / 决�
   //
   // 规则依据没有被删：它在每张决策卡的「为什么」折叠里，读的是 meta.doc / meta.source，
   // 那是引擎的字段，不经过文案表。这条守的是**文案表**这一侧。
+  //
+  // ★ 新手引导的文案表（第十轮）也走这一条。它是**学生看到的第一屏字**，
+  //   最没有资格说开发者的话 —— 所以它进的是同一张黑名单，不是新写一份。
   const BAN: readonly (readonly [RegExp, string])[] = [
     [/S\d{3}/, '幻灯片号'],
     [/§/, '文档小节号'],
@@ -186,5 +190,7 @@ test('★ 学生看得到的文案里，一个文档引用 / 幻灯片号 / 决�
     }
   };
   walk(T, '');
+  walk(TOUR_TEXT, 'TOUR_TEXT');
+  walk(TOUR_UI, 'TOUR_UI');
   assert.deepEqual(hits, [], `文案表里还有开发者的话：\n  ${hits.join('\n  ')}`);
 });

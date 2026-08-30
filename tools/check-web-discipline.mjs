@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // tools/check-web-discipline.mjs —— 界面层与分层边界的机器检查
 //
-// 管九条。前两条就是 **M3 验收第 6 条**，⑤~⑧ 是 M5 加的，⑨ 是 M8 加的：
+// 管十条。前两条就是 **M3 验收第 6 条**，⑤~⑧ 是 M5 加的，⑨ 是 M8 加的，⑩ 是第十轮加的：
 //
 //   ① `web/` 不 import 任何 `node:` 模块
 //   ② `engine/` 不 import 任何 React
@@ -12,6 +12,7 @@
 //   ⑦ 服务端只有 `clock.ts` 读系统时钟、只有 `ids.ts` 读随机源
 //   ⑧ 联机客户端 `web/net/` 不 import 任何能改状态的东西（M5 验收第 1 条的结构性保证）
 //   ⑨ 色值只准出现在 `web/styles.css` 的 `:root` 主题层里（M8 第一项交付）
+//   ⑩ 新手引导 `web/tour/` 不 import 任何能改状态的东西（第十轮）
 //
 // ---------------------------------------------------------------------------
 // 第 ⑦ 条：为什么系统时钟只准有一个入口
@@ -111,6 +112,17 @@ const ANIMATION_LAYER = [/^web\/board\/animate\.ts$/, /^web\/board\/routes\.ts$/
  * 拿不到 `apply()` 就算不出第二个状态，于是失步没有发生的余地。
  */
 const NET_LAYER = [/^web\/net\//];
+
+/**
+ * 新手引导：只准量和画。
+ *
+ * 与动画层是同一条纪律，同一个理由。引导的铁律是「不替学生做任何一件游戏里的事」——
+ * 而这条要是靠人自觉，第一个想「顺手帮他把 20 填进去」的人就会破掉它，
+ * 并且**看起来还很贴心**。拿不到 apply/hotseat，就替不了。
+ *
+ * 替他填过的数，他下一季照样不会填 —— 那这个引导就白做了。
+ */
+const TOUR_LAYER = [/^web\/tour\//];
 
 const MUTATORS = [
   /\/engine\/apply\.ts$/,
@@ -354,19 +366,24 @@ for (const file of walk('server', ['.ts']).sort()) {
 // -------------------------------------------------- ⑧ 联机客户端只渲染，不算
 for (const file of walk('web', ['.ts', '.tsx']).sort()) {
   const rel = relative('.', file);
-  if (!NET_LAYER.some((re) => re.test(rel))) continue;
+  const isNet = NET_LAYER.some((re) => re.test(rel));
+  const isTour = TOUR_LAYER.some((re) => re.test(rel));
+  if (!isNet && !isTour) continue;
   const src = readFileSync(file, 'utf8');
   src.split('\n').forEach((raw, idx) => {
     // `import type` 放行：类型在构建时被完全抹掉，给不了你一个可调用的东西
     if (/^\s*(?:import|export)\s+type\b/.test(raw)) return;
     const imp = /^\s*(?:import|export)[\s\S]*?from\s+['"]([^'"]+)['"]/.exec(raw);
-    if (imp && MUTATORS.some((m) => m.test(imp[1]))) {
-      problems.push(
-        `${rel}:${idx + 1}  联机客户端禁止 import 能改状态的模块。\n`
+    if (!imp || !MUTATORS.some((m) => m.test(imp[1]))) return;
+    problems.push(
+      isNet
+        ? `${rel}:${idx + 1}  联机客户端禁止 import 能改状态的模块。\n`
           + `      M5 验收第 1 条「无失步」的实现就是这一条：客户端拿不到 apply()，\n`
-          + `      就算不出第二个状态 —— 失步不是被防住了，是没有发生的余地\n      ${raw.trim()}`,
-      );
-    }
+          + `      就算不出第二个状态 —— 失步不是被防住了，是没有发生的余地\n      ${raw.trim()}`
+        : `${rel}:${idx + 1}  新手引导禁止 import 能改状态的模块。\n`
+          + `      引导只准量一个盒子、画一层遮罩。它一旦能替学生填数、替学生提交，\n`
+          + `      学生下一季照样不会填 —— 而那样的「贴心」看起来完全合理，所以只能靠这条挡\n      ${raw.trim()}`,
+    );
   });
 }
 
@@ -377,5 +394,6 @@ if (problems.length > 0) {
 }
 console.log(
   `✓ 分层纪律检查通过（${scanned} 个文件：web 不碰 node: · engine 不碰 React · server 不碰 web · `
-    + `中文只在四张登记表里 · 色值只在主题层里 · 动画层与联机客户端都改不了状态 · 系统时钟只有一个入口）`,
+    + `中文只在四张登记表里 · 色值只在主题层里 · 动画层与联机客户端与新手引导都改不了状态 · `
+    + `系统时钟只有一个入口）`,
 );

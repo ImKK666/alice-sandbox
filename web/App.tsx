@@ -28,6 +28,7 @@ import { Projector } from './net/Projector.tsx';
 import { Online } from './net/Online.tsx';
 import { Reports } from './reports/Reports.tsx';
 import { ReviewCard } from './reports/ReviewCard.tsx';
+import { TourHost } from './tour/Tour.tsx';
 import type { SeatSummary } from '../server/protocol.ts';
 import {
   canUndo,
@@ -196,22 +197,27 @@ function Hud(props: { readonly hs: HotSeat; readonly seat: Seat }): React.JSX.El
         <span className="progress-fill" style={{ width: `${Math.round((done * 100) / total)}%` }} />
       </span>
       <span className="spacer" />
-      <span className="stat">
-        <span className="k">{T.hud.cash}</span>
-        <span className="v">
-          <Money fen={seat.cashFen} />
+      {/* 三个数包在一起，是为了新手引导能一次框住它们（web/tour/steps.ts 的 hud-money）。
+          `display: contents` 量出来是 0×0，所以这里是一个真的 flex 容器，
+          `.hud-stats` 复刻了顶栏的间距，看起来和拆开时一模一样 */}
+      <span className="hud-stats" data-tour="hud-money">
+        <span className="stat">
+          <span className="k">{T.hud.cash}</span>
+          <span className="v">
+            <Money fen={seat.cashFen} />
+          </span>
         </span>
-      </span>
-      <span className="stat">
-        <span className="k">{T.hud.equity}</span>
-        <span className="v">
-          <Money fen={ownersEquity(seat)} />
+        <span className="stat">
+          <span className="k">{T.hud.equity}</span>
+          <span className="v">
+            <Money fen={ownersEquity(seat)} />
+          </span>
         </span>
-      </span>
-      <span className="stat">
-        <span className="k">{T.hud.assets}</span>
-        <span className="v">
-          <Money fen={b.totalAssetsFen} />
+        <span className="stat">
+          <span className="k">{T.hud.assets}</span>
+          <span className="v">
+            <Money fen={b.totalAssetsFen} />
+          </span>
         </span>
       </span>
     </div>
@@ -502,7 +508,7 @@ export function HotSeatApp(): React.JSX.Element {
     <div className="app">
       <Hud hs={hs} seat={seat} />
 
-      <div className="tabs no-print">
+      <div className="tabs no-print" data-tour="tabs">
         {(['play', 'reports', 'review', 'instructor'] as const).map((t) => (
           <button key={t} aria-selected={tab === t} onClick={() => setTab(t)}>
             {t === 'play'
@@ -515,7 +521,7 @@ export function HotSeatApp(): React.JSX.Element {
           </button>
         ))}
         <span className="spacer" style={{ flex: 1 }} />
-        <div className="seatbar" style={{ padding: '4px 0' }}>
+        <div className="seatbar" style={{ padding: '4px 0' }} data-tour="seatbar">
           {hs.game.seats.map((s) => (
             <button
               key={s.id}
@@ -527,6 +533,8 @@ export function HotSeatApp(): React.JSX.Element {
             </button>
           ))}
         </div>
+        {/* 新手引导。单机下没有冻结，所以 paused 恒假 */}
+        <TourHost shell="hotseat" paused={false} />
         <button className="small" disabled={!canUndo(hs)} onClick={() => setHs(undoLast(hs))}>
           {T.wizard.undo}
         </button>

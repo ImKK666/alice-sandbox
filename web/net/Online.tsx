@@ -24,6 +24,7 @@ import { MoneyInput } from '../components/MoneyInput.tsx';
 import { T, MARKET_NAMES, PRODUCT_NAMES } from '../i18n/text.ts';
 import { Reports } from '../reports/Reports.tsx';
 import { ReviewCard } from '../reports/ReviewCard.tsx';
+import { TourHost } from '../tour/Tour.tsx';
 import { Wizard } from '../wizard/Wizard.tsx';
 import { draftPick, hostCommand, openStream, standingsUrl, submitAds, submitQueue, type NetStatus } from './client.ts';
 import {
@@ -131,22 +132,25 @@ export function Online(props: OnlineProps): React.JSX.Element {
           />
         </span>
         <span className="spacer" />
-        <span className="stat">
-          <span className="k">{T.hud.cash}</span>
-          <span className="v">
-            <Money fen={seat.cashFen} />
+        {/* 与单机顶栏同一个包法、同一个锚点 —— 引导两套外壳共用一条步骤表 */}
+        <span className="hud-stats" data-tour="hud-money">
+          <span className="stat">
+            <span className="k">{T.hud.cash}</span>
+            <span className="v">
+              <Money fen={seat.cashFen} />
+            </span>
           </span>
-        </span>
-        <span className="stat">
-          <span className="k">{T.hud.equity}</span>
-          <span className="v">
-            <Money fen={ownersEquity(seat)} />
+          <span className="stat">
+            <span className="k">{T.hud.equity}</span>
+            <span className="v">
+              <Money fen={ownersEquity(seat)} />
+            </span>
           </span>
-        </span>
-        <span className="stat">
-          <span className="k">{T.hud.assets}</span>
-          <span className="v">
-            <Money fen={bs.totalAssetsFen} />
+          <span className="stat">
+            <span className="k">{T.hud.assets}</span>
+            <span className="v">
+              <Money fen={bs.totalAssetsFen} />
+            </span>
           </span>
         </span>
         <span className={status === 'live' ? 'badge role' : 'badge anytime'}>{T.net.status[status]}</span>
@@ -157,7 +161,7 @@ export function Online(props: OnlineProps): React.JSX.Element {
 
       {room.frozen && <FrozenOverlay />}
 
-      <div className="tabs no-print">
+      <div className="tabs no-print" data-tour="tabs">
         {(
           ['play', 'reports', 'review', ...(props.hostToken === '' ? [] : (['host'] as const))] as readonly Tab[]
         ).map((t) => (
@@ -173,6 +177,10 @@ export function Online(props: OnlineProps): React.JSX.Element {
         ))}
         <span className="spacer" style={{ flex: 1 }} />
         <SeatBar room={room} me={props.seatId} />
+        {/* ⚠️ 冻结时引导必须让位：`.frozen-overlay` 是 z-index 9999，引导是 500 段。
+            老师冻结全班讲解的那一刻，学生该看到的是「讲师正在讲解」，不是引导气泡。
+            `paused` 只是收起来，进度留着，解冻后接着走 */}
+        <TourHost shell="online" paused={room.frozen} />
       </div>
 
       <div className="main">
@@ -263,7 +271,7 @@ function FrozenOverlay(): React.JSX.Element {
 
 function SeatBar(props: { readonly room: NonNullable<OnlineState['room']>; readonly me: string }): React.JSX.Element {
   return (
-    <div className="seatbar" style={{ padding: '4px 0' }}>
+    <div className="seatbar" style={{ padding: '4px 0' }} data-tour="seatbar">
       {props.room.seats.map((s) => (
         <span key={s.seatId} className={s.bankrupt ? 'badge bankrupt' : 'badge role'} aria-pressed={s.seatId === props.me}>
           {s.name}

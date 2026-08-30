@@ -66,7 +66,21 @@ try {
   const seat = hs.game.seats[0];
   const noop = () => {};
 
-  ok('Wizard · 第 1 组', renderToString(h(Wizard, { hs, setHs: noop })));
+  const wizardHtml = renderToString(h(Wizard, { hs, setHs: noop }));
+  ok('Wizard · 第 1 组', wizardHtml);
+
+  // ★ 新手引导的锚点：`web/test/tour.test.ts` 只能证明源码里**写着** data-tour，
+  //   证明不了它**渲出来了**。差别是实打实的：`decision-why` 和 `decision-form`
+  //   挂在「第一张卡」上，写法是 `props.index === 1 ? '…' : undefined` ——
+  //   条件要是永远不成立（比如序号从 0 起算），源码 grep 照样过，
+  //   而学生看到的是一个套在空气上的高亮框。这里查的是真的 HTML。
+  for (const anchor of ['decisions', 'decision-why', 'decision-form', 'board', 'auto-log', 'decided', 'go-on']) {
+    if (!wizardHtml.includes(`data-tour="${anchor}"`)) {
+      console.error(`  ✗ 新手引导的锚点 ${anchor} 没有渲染出来（引导会指着空气）`);
+      failed++;
+    }
+  }
+  console.log('  ✓ 新手引导锚点  主屏 7 个全部渲出来了');
 
   // 逐组渲一遍：六个组的面板集合各不相同，只渲第一组等于只测了三分之一
   for (let i = 0; i < 6; i++) {
@@ -171,6 +185,72 @@ try {
   // 投影屏（M6 / 07 §C.6）：独立 URL、只读、大字、无控件。
   // 教室后排要看得见，所以它的排版与操作台完全不同 —— 得单独渲一遍
   ok('Projector · 未连上', renderToString(h(Projector, { code: 'ABC123' })));
+
+  // ------------------------------------------------------- 新手引导（第十轮）
+  //
+  // `TourHost` 在服务端渲出来只有那个常驻的〔新手引导〕按钮 —— 量盒子的活全在
+  // useEffect 里，SSR 不跑。所以真正要渲的是 `TourOverlay`：把量好的坐标喂进去，
+  // 看遮罩、洞、气泡三层拼不拼得出来。这正是当初把它拆成「纯展示 + 驱动」的用处。
+  //
+  // 三种状态各渲一遍，因为它们走三条不同的分支：
+  //   · look  有洞  —— 常规的一屏
+  //   · click 有洞  —— **不渲「下一步」**，改渲那行「点亮着的那一块」
+  //   · 无锚点      —— 不挖洞，整块压暗 + 气泡居中（开场那一屏）
+  const { TourHost, TourOverlay } = await server.ssrLoadModule('/tour/Tour.tsx');
+  const { TOUR_STEPS } = await server.ssrLoadModule('/tour/steps.ts');
+  const viewport = { width: 1440, height: 900 };
+  const tourStep = (kind, anchored) =>
+    TOUR_STEPS.find((s) => s.kind === kind && (anchored ? s.anchor !== null : s.anchor === null));
+
+  ok('TourHost · 常驻入口（服务端只渲按钮）', renderToString(h(TourHost, { shell: 'hotseat', paused: false })));
+  ok(
+    'TourOverlay · 挖洞的一屏',
+    renderToString(
+      h(TourOverlay, {
+        step: tourStep('look', true),
+        index: 1,
+        total: 13,
+        hole: { x: 980, y: 6, width: 380, height: 44 },
+        viewport,
+        canNext: true,
+        onNext: noop,
+        onBack: noop,
+        onClose: noop,
+      }),
+    ),
+  );
+  ok(
+    'TourOverlay · 必须点才能过的一屏',
+    renderToString(
+      h(TourOverlay, {
+        step: tourStep('click', true),
+        index: 8,
+        total: 13,
+        hole: { x: 40, y: 620, width: 700, height: 120 },
+        viewport,
+        canNext: false,
+        onNext: noop,
+        onBack: noop,
+        onClose: noop,
+      }),
+    ),
+  );
+  ok(
+    'TourOverlay · 开场（无锚点，气泡居中）',
+    renderToString(
+      h(TourOverlay, {
+        step: tourStep('look', false),
+        index: 0,
+        total: 13,
+        hole: null,
+        viewport,
+        canNext: true,
+        onNext: noop,
+        onBack: noop,
+        onClose: noop,
+      }),
+    ),
+  );
 
   // 冻结遮罩：M5 验收第 5 条要它在一秒内出现在 30 块屏幕上，那它先得渲得出来
   ok(

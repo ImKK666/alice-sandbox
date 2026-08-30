@@ -103,13 +103,15 @@ function Decision(props: {
         {isAnytime && <span className="badge anytime">{T.steps.anytimeBadge}</span>}
       </header>
 
+      {/* ★ 新手引导指的是**第一张卡**的这两块。锚点用 data-tour 不用类名 ——
+          类名会跟着改版漂移，而漂移之后引导只会安静地指着空气（web/tour/steps.ts） */}
       {guide !== undefined && isDecision(guide) && (
-        <p className="say">
+        <p className="say" data-tour={props.index === 1 ? 'decision-why' : undefined}>
           <Rich text={guide.why} />
         </p>
       )}
 
-      <div className="decision-body">
+      <div className="decision-body" data-tour={props.index === 1 ? 'decision-form' : undefined}>
         {Panel === null ? (
           <div className="empty-state">{T.wizard.noDecisions}</div>
         ) : (
@@ -141,7 +143,7 @@ function Decision(props: {
 function AutoLog(props: { readonly steps: readonly StepMeta[] }): React.JSX.Element | null {
   if (props.steps.length === 0) return null;
   return (
-    <div className="card side-card">
+    <div className="card side-card" data-tour="auto-log">
       <h4>{T.wizard.autoRan}</h4>
       <ul className="did">
         {props.steps.map((m) => {
@@ -165,7 +167,7 @@ function Decided(props: {
 }): React.JSX.Element {
   const { hs } = props;
   return (
-    <div className="card side-card">
+    <div className="card side-card" data-tour="decided">
       <h4>
         {T.wizard.decided} {hs.queue.length > 0 && <span className="badge">{hs.queue.length}</span>}
       </h4>
@@ -241,7 +243,7 @@ export function Wizard({ hs, setHs, onSubmitGroup, onSkipGroup, submitted, submi
   };
 
   const board = (
-    <div className={bigBoard ? 'card side-card side-board wide' : 'card side-card side-board'}>
+    <div className={bigBoard ? 'card side-card side-board wide' : 'card side-card side-board'} data-tour="board">
       <div className="row">
         <h4 style={{ margin: 0 }}>{T.wizard.yourCompany}</h4>
         <span className="spacer" style={{ flex: 1 }} />
@@ -257,7 +259,7 @@ export function Wizard({ hs, setHs, onSubmitGroup, onSkipGroup, submitted, submi
     <div className={bigBoard ? 'play board-first' : 'play'}>
       {bigBoard && board}
       <div className="play-main">
-        <div className="play-head">
+        <div className="play-head" data-tour="decisions">
           <h2>{heading}</h2>
           <span className="chip">{group.title}</span>
         </div>
@@ -283,7 +285,7 @@ export function Wizard({ hs, setHs, onSubmitGroup, onSkipGroup, submitted, submi
           </div>
         )}
 
-        <div className="go-on">
+        <div className="go-on" data-tour="go-on">
           <button className="primary big" disabled={locked} onClick={goOn}>
             {submitLabel ?? T.wizard.goOn}
           </button>
