@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-classroom/
+.DS_Store
+*.log
+
+# 运行期产物（M5 起）：事件日志与快照
+data/
+*.jsonl

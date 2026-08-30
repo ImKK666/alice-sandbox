@@ -1,0 +1,41 @@
+{
+  "name": "sandbox",
+  "version": "0.1.0",
+  "private": true,
+  "description": "企业经营模拟沙盘 · 电子版",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.webtest.json && tsc --noEmit -p tsconfig.build.json",
+    "test": "node --test engine/test/*.test.ts web/test/*.test.ts server/test/*.test.ts",
+    "serve": "node server/index.ts",
+    "lint": "node tools/check-engine-discipline.mjs && node tools/check-web-discipline.mjs",
+    "replay": "node engine/cli.ts --replay docs/data/demo-year1.golden.json",
+    "smoke": "node engine/cli.ts --smoke",
+    "ci": "./ci.sh"
+  },
+  "//": [
+    "dependencies 恒为空 —— 引擎与服务端零运行时依赖（D8）。React / Vite 全在 devDependencies：",
+    "它们只在构建期存在，产物是打包好的静态文件。",
+    "",
+    "版本号一律**钉死**不带 ^ —— 07 号文档「构建工具链故意冻结，除非坏了否则不动」。",
+    "对一个人干一年的项目，「不变的构建工具」是特性不是缺点。"
+  ],
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "22.20.1",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.5",
+    "@vitejs/plugin-react": "5.2.0",
+    "fast-check": "4.9.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "typescript": "6.0.3",
+    "vite": "7.3.6"
+  }
+}

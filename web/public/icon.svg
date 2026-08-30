@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+  <!-- 自托管的图标。教室可能没有公网到 CDN，所以字体图标一律打进包里（07 §构建） -->
+  <rect width="192" height="192" rx="28" fill="#16323f"/>
+  <rect x="30" y="30" width="60" height="60" rx="6" fill="#e8b64c"/>
+  <rect x="102" y="30" width="60" height="60" rx="6" fill="#4c9be8"/>
+  <rect x="30" y="102" width="60" height="60" rx="6" fill="#5bbf7a"/>
+  <rect x="102" y="102" width="60" height="60" rx="6" fill="#e07a5f"/>
+</svg>

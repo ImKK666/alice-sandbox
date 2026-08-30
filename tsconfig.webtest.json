@@ -1,0 +1,30 @@
+{
+  "//": [
+    "界面层测试的类型检查。测试跑在 Node 上，所以这一份**允许** node 类型 ——",
+    "这不是给界面开口子：tsconfig.web.json 里 `\"types\": []` 那道保险管的是**会打包进产物**的代码，",
+    "而 web/test/ 一行都不会进 dist。tools/check-web-discipline.mjs 用的是同一条界线。",
+    "",
+    "lib 里同时有 dom 是因为测试要 import web/export/csv.ts（里面有碰 DOM 的 download()）。"
+  ],
+  "compilerOptions": {
+    "target": "es2023",
+    "lib": ["es2023", "dom"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "types": ["node"],
+    "strict": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "skipLibCheck": true
+  },
+  "include": ["web/test/**/*.ts"]
+}

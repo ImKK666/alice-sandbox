@@ -1,0 +1,40 @@
+// server/text.ts —— 服务端文案登记表（第四张）
+//
+// D8 的纪律是「中文只准出现在登记表里」，M4 把它精确成了三张（09 号文档 R-29）：
+//   ① 界面文案 `web/i18n/text.ts`
+//   ② 规则词汇 `engine/structure.ts` 的 ACCOUNT / EXPENSE
+//   ③ 盘面词汇 `web/board/board-layout.ts`
+// M5 加了第四类：**服务端说给运维和讲师听的话** —— 启动横幅、开课前的排障提示。
+//
+// ⚠️ 这不是给「懒得抽文案」用的出口。往里加一句之前先问：
+//    这句话是不是**只有服务端会说**？给学生看的一律不在这里 ——
+//    那些走协议里的**代码**，由界面的文案表渲染（见 protocol.ts 的 JoinErrorCode）。
+//    理由很实在：同一个拒绝理由，学生端要显示成一句话、讲师控台要显示成一行统计、
+//    导出成绩时要变成一列。传句子的话这三处只能各自去解析中文。
+
+export const S = {
+  banner: {
+    title: '企业经营模拟沙盘 · 课堂服务端',
+    listening: (url: string) => `听在 ${url}`,
+    roomCode: (code: string) => `房间码：${code}`,
+    projector: (url: string) => `投影屏：${url}   ← 投这个，不要投操作台`,
+    hostToken: (token: string) => `讲师令牌：${token}`,
+    hostUrl: (url: string) => `讲师控台：${url}`,
+    hostWarning: '操作台上有上帝模式按钮和各队隐私数据 —— **投影请用投影屏那个网址**。',
+    password: (pw: string) => `讲师密码（本次随机生成）：${pw}`,
+    passwordHint: (envName: string) =>
+      `这个密码每次重启都会变。生产环境请设环境变量 ${envName}=<你的密码>，密码不要进代码库。`,
+    passwordFromEnv: (envName: string) => `讲师密码：读自环境变量 ${envName}`,
+    healthHint: (url: string) => `健康检查：${url}（外部 uptime 监控指这里）`,
+    yearsWord: '年',
+    studentHint: '学生只需要打开网址 + 输入房间码。不用注册、不用装任何东西。',
+    recovered: (moves: number, skipped: number) => `已从存档恢复：重放 ${moves - skipped} 条移动（快照跳过 ${skipped} 条）`,
+    truncated: (n: number) => `⚠️ 存档尾部有 ${n} 行读不出来，已丢弃（kill -9 时最后一行常常只写了一半）`,
+    stopHint: 'Ctrl+C 结束课堂。存档会自动落盘，下次课输同一个房间码接着打。',
+  },
+  ops: {
+    badPort: (port: string) => `端口 ${port} 不是一个数字`,
+    frozen: '已冻结：所有倒计时停止、所有提交被拒',
+    thawed: '已解冻：倒计时从冻结点续算',
+  },
+} as const;

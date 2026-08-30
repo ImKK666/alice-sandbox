@@ -1,0 +1,1038 @@
+// server/room.ts —— ★房间：M5 的权威状态机
+//
+// 这个文件是**纯的**：不 import 任何 `node:` 模块、不碰网络、不碰文件、不读时钟
+// （时间从参数里的 `Clock` 进来）。所有转换都是 `Room → Room`。
+//
+// 这么写不是洁癖，是因为课堂上最难复现的三类故障 —— 掉线重连、冻结解冻、超时判定 ——
+// 全部是**时序**问题。时序问题只有在能被一行代码推着走的时候才测得动：
+// 测试里给一个手动时钟，「等 20 秒」就是一次函数调用，一毫秒都不用真等，
+// 而且同样的输入永远给同样的输出。带 I/O 的那一半在 `index.ts`，薄得几乎没有逻辑。
+//
+// ---------------------------------------------------------------------------
+// 联机相对单机热座，多出来的那件事：**组屏障**
+//
+// 引擎的光标是全局的（`apply()` 推的是整局的 step），而 D4 的推进单位是「组」。
+// 单机热座下一个人按顺序替六队操作，天然没有并发。联机下六个客户端同时在填表，
+// 所以必须有一个屏障：
+//
+//     各席位各自提交本组的排队 → 全部到齐（或讲师强推 / 组倒计时到点）
+//     → 服务端把所有排队**合并成一批**，按 `engine/dispatch.ts` 的顺序下发
+//     → 推进光标到本组末尾 → 广播新的一帧
+//
+// 07 §通信 说的「D4 的组间强制顺序使全班同步推进，每个阶段边界都是 30 人同时提交的尖峰」
+// 讲的就是这个屏障。**合并成一批**是关键：六队的动作混在一起按步号排序，
+// 引擎看到的仍然是一条流程序，与单机热座和无头批量跑局逐字节同构。
+
+import { advanceTo, apply } from '../engine/apply.ts';
+import { dispatchOrder, undispatchable } from '../engine/dispatch.ts';
+import {
+  autoFinish,
+  awardsFor,
+  cellUnitPriceFen,
+  currentTurn,
+  draftFinished,
+  heatOf,
+  passCell,
+  pick,
+  startDraft,
+  timeoutPass,
+  type DraftState,
+} from '../engine/draft/driver.ts';
+import { pickBest } from '../engine/draft/meeting.ts';
+import { positionIndex } from '../engine/flow.ts';
+import { nextQuarterGroup, YEAR_END_GROUP, YEAR_START_GROUP, type StepGroup } from '../engine/groups.ts';
+import { ownersEquity } from '../engine/ledger.ts';
+import { emergencyLoan, liquidationPlan } from '../engine/liquidate.ts';
+import { redactFor, viewFor } from '../engine/redact.ts';
+import type { Rules } from '../engine/rules.ts';
+import type { Advisor, YearPlan } from '../engine/seats/advisor.ts';
+import { createRuleBot } from '../engine/seats/rule-bot.ts';
+import type { Role, Session } from '../engine/session.ts';
+import { createInitialState } from '../engine/state.ts';
+import { stepModule } from '../engine/steps/index.ts';
+import type { Action, AdSpend, GameState, MarketId, Order, ProductId } from '../engine/types.ts';
+import { canSubmit } from './acl.ts';
+import { deadlineIn, expired, remainingMs, type Clock, type Deadline } from './clock.ts';
+import type {
+  ClientHead,
+  ControllerKind,
+  DraftView,
+  GroupInfo,
+  JoinErrorCode,
+  RoomInfo,
+  RoomPhase,
+  SeatSummary,
+  SubmitErrorCode,
+  WireQueued,
+  WireRejection,
+} from './protocol.ts';
+
+// ============================================================================
+// 房间状态
+// ============================================================================
+
+/** 一条已入库、尚未下发的排队。`label` 只为回执报错时说人话，引擎不看 */
+export type Staged = {
+  readonly id: number;
+  readonly seatId: string;
+  readonly label: string;
+  readonly action: Action;
+};
+
+/** 一个席位插槽 = D14 的「席位 + 控制者」两层。经济状态在 GameState 里，这里只管「谁在操作」 */
+export type SeatSlot = {
+  readonly seatId: string;
+  readonly name: string;
+  readonly token: string;
+  readonly controller: ControllerKind;
+  /** D15：默认 null（不分角色）。ACL 表照建但默认关，见 acl.ts */
+  readonly role: Role | null;
+  readonly online: boolean;
+  /** 最后一次听到这个客户端的虚拟时刻 */
+  readonly lastSeenMs: number;
+  /** 本组已提交 */
+  readonly ready: boolean;
+  readonly queue: readonly Staged[];
+  /** 本年度两轮的广告投放。**密封物**：只在服务端进程里，不进任何出站视图 */
+  readonly trialAds: readonly AdSpend[];
+  readonly formalAds: readonly AdSpend[];
+  readonly adsSubmittedRound: 'none' | 'trial' | 'formal';
+};
+
+export type PendingJoin = {
+  readonly waitId: string;
+  readonly name: string;
+  readonly seatId: string | null;
+  readonly atMs: number;
+};
+
+/** 持久化与回放的单位。**日志里存的是这个，不是状态也不是事件** —— 见 persist.ts */
+export type Move =
+  | { readonly t: 'action'; readonly action: Action }
+  | { readonly t: 'advance'; readonly index: number };
+
+export type HeatEntry = {
+  readonly market: MarketId;
+  readonly product: ProductId;
+  readonly contenders: number;
+  readonly unsold: number;
+};
+
+export type Room = {
+  readonly code: string;
+  readonly hostToken: string;
+  readonly rules: Rules;
+  readonly session: Session;
+  /** D15：五角色 ACL **默认关闭**。别的老师要分角色，开这个开关即可 */
+  readonly roleAclEnabled: boolean;
+  readonly requireJoinApproval: boolean;
+  readonly state: GameState;
+  readonly seats: readonly SeatSlot[];
+  readonly roomPhase: RoomPhase;
+  readonly draft: DraftState | null;
+  readonly draftRound: 'trial' | 'formal';
+  /** 试探轮的热度反馈，留给正式轮看。**不含任何金额** —— 密封的是金额不是热度 */
+  readonly trialHeat: readonly HeatEntry[];
+  /** 本组的截止；null = 不限时 */
+  readonly groupDeadline: Deadline | null;
+  /** 订货会这一次挑单的截止 */
+  readonly turnDeadline: Deadline | null;
+  readonly rejections: readonly WireRejection[];
+  readonly pendingJoins: readonly PendingJoin[];
+  readonly moves: readonly Move[];
+  readonly meetingDoneYear: number;
+  readonly plans: readonly { readonly seatId: string; readonly plan: YearPlan }[];
+  readonly nextId: number;
+  /** D6 第三级：连续两年资不抵债出局 */
+  readonly insolventYears: readonly { readonly seatId: string; readonly years: number }[];
+};
+
+/** 两个时限随房间走，**不进 `Session`** —— Session 是喂给 `apply()` 的，加引擎不看的字段会让「同 seed 同结果」变得需要解释（同 R-33） */
+export type Timings = { readonly groupTimeoutMs: number; readonly turnTimeoutMs: number };
+
+export type RoomOptions = {
+  readonly code: string;
+  readonly hostToken: string;
+  readonly rules: Rules;
+  readonly session: Session;
+  readonly seatNames: readonly string[];
+  /** 每组的作答时限（毫秒）。0 = 不限时（默认：讲师自己掌握节奏） */
+  readonly groupTimeoutMs?: number;
+  /** 每次挑单的硬倒计时（毫秒）。07 §R4 定的是 20 秒 */
+  readonly turnTimeoutMs?: number;
+  readonly requireJoinApproval?: boolean;
+  readonly roleAclEnabled?: boolean;
+};
+
+export const DEFAULT_TURN_TIMEOUT_MS = 20_000;
+
+export function createRoom(opts: RoomOptions): { room: Room; timings: Timings } {
+  const state = createInitialState(opts.rules, opts.session, opts.seatNames);
+  const seats: readonly SeatSlot[] = state.seats.map((s) => ({
+    seatId: s.id,
+    name: s.name,
+    token: '',
+    controller: 'human' as const,
+    role: null,
+    online: false,
+    lastSeenMs: 0,
+    ready: false,
+    queue: [],
+    trialAds: [],
+    formalAds: [],
+    adsSubmittedRound: 'none' as const,
+  }));
+  return {
+    room: {
+      code: opts.code,
+      hostToken: opts.hostToken,
+      rules: opts.rules,
+      session: opts.session,
+      roleAclEnabled: opts.roleAclEnabled ?? false,
+      requireJoinApproval: opts.requireJoinApproval ?? true,
+      state,
+      seats,
+      roomPhase: 'lobby',
+      draft: null,
+      draftRound: 'trial',
+      trialHeat: [],
+      groupDeadline: null,
+      turnDeadline: null,
+      rejections: [],
+      pendingJoins: [],
+      moves: [],
+      meetingDoneYear: 0,
+      plans: [],
+      nextId: 1,
+      insolventYears: [],
+    },
+    timings: {
+      groupTimeoutMs: opts.groupTimeoutMs ?? 0,
+      turnTimeoutMs: opts.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS,
+    },
+  };
+}
+
+// ============================================================================
+// 当前组
+// ============================================================================
+
+/**
+ * 当前该操作哪一组，以及它的**组键**。
+ *
+ * 组键把「第几年、哪个阶段、第几季、第几组」压成一个字符串，作用只有一个：
+ * 客户端提交时带上它，服务端一比对就能发现「这是上一组的提交」——
+ * 网络慢一拍、或者学生在断线期间点了提交，都会产生这种迟到的包。
+ * **不比对的话，那一批动作会被当成本组的，悄悄做进错误的位置** ——
+ * 与 M2 那个「六个席位各自错开一年」是同一类错误，只是入口从界面换成了网络。
+ */
+export function currentGroup(room: Room): { group: StepGroup; key: string } | null {
+  const s = room.state;
+  if (s.phase === 'finished') return null;
+  const group =
+    s.phase === 'yearStart' ? YEAR_START_GROUP : s.phase === 'yearEnd' ? YEAR_END_GROUP : nextQuarterGroup(s.step);
+  if (group === null) return null;
+  return { group, key: `${s.year}:${s.phase}:${s.quarter}:${group.group}` };
+}
+
+function groupInfoOf(room: Room): GroupInfo | null {
+  const g = currentGroup(room);
+  if (g === null) return null;
+  const phase = g.group.phase;
+  if (phase !== 'yearStart' && phase !== 'quarter' && phase !== 'yearEnd') return null;
+  const steps = [...g.group.autoSteps, ...g.group.decisionSteps].map((m) => m.step);
+  return {
+    key: g.key,
+    title: g.group.title,
+    firstStep: steps.length === 0 ? 0 : Math.min(...steps),
+    lastStep: g.group.lastStep,
+    phase,
+  };
+}
+
+// ============================================================================
+// 进场
+// ============================================================================
+
+export function findSeatByToken(room: Room, token: string): SeatSlot | null {
+  if (token === '') return null;
+  return room.seats.find((s) => s.token === token) ?? null;
+}
+
+export type JoinOutcome =
+  | { readonly room: Room; readonly ok: true; readonly seat: SeatSlot }
+  | { readonly room: Room; readonly ok: false; readonly code: JoinErrorCode; readonly waitId?: string };
+
+/**
+ * 进场。
+ *
+ * 三个真实威胁里的两个在这里挡（07 §持久化与认证）：
+ *   · **进错队** —— 席位是明选的，且进场页永远显示「我是谁 / 换个身份」
+ *   · **冒充别队** —— 默认要讲师点一下才发 seatToken
+ *
+ * 还原卡会抹掉 localStorage、机房常用共享账号，所以**不能**把「这台机器是谁」
+ * 存在浏览器里当权威。权威在服务端的席位表上，浏览器里那份只是省一次输入。
+ */
+export function join(
+  room: Room,
+  req: { readonly name: string; readonly seatId?: string },
+  clock: Clock,
+  newToken: () => string,
+): JoinOutcome {
+  const wanted = req.seatId;
+  if (wanted !== undefined) {
+    const slot = room.seats.find((s) => s.seatId === wanted);
+    if (slot === undefined) return { room, ok: false, code: 'NO_SUCH_ROOM' };
+    if (slot.token !== '' && slot.online) return { room, ok: false, code: 'SEAT_TAKEN' };
+  }
+
+  if (room.requireJoinApproval) {
+    const waitId = `W${room.nextId}`;
+    const pending: PendingJoin = { waitId, name: req.name, seatId: wanted ?? null, atMs: clock.now() };
+    return {
+      room: { ...room, pendingJoins: [...room.pendingJoins, pending], nextId: room.nextId + 1 },
+      ok: false,
+      code: 'AWAITING_APPROVAL',
+      waitId,
+    };
+  }
+
+  const seatId = wanted ?? freeSeatId(room);
+  if (seatId === null) return { room, ok: false, code: 'ROOM_FULL' };
+  return seatTo(room, seatId, req.name, clock, newToken);
+}
+
+function freeSeatId(room: Room): string | null {
+  return room.seats.find((s) => s.token === '' || !s.online)?.seatId ?? null;
+}
+
+function seatTo(room: Room, seatId: string, name: string, clock: Clock, newToken: () => string): JoinOutcome {
+  const target = room.seats.find((s) => s.seatId === seatId);
+  if (target === undefined) return { room, ok: false, code: 'NO_SUCH_ROOM' };
+  // 名字用学生自己填的 —— 讲师在控台上按名字找人比按 S3 找快
+  const seated: SeatSlot = {
+    ...target,
+    token: newToken(),
+    online: true,
+    lastSeenMs: clock.now(),
+    name: name === '' ? target.name : name,
+    controller: 'human',
+  };
+  return {
+    room: { ...room, seats: room.seats.map((s) => (s.seatId === seatId ? seated : s)) },
+    ok: true,
+    seat: seated,
+  };
+}
+
+export function approveJoin(
+  room: Room,
+  waitId: string,
+  seatId: string,
+  clock: Clock,
+  newToken: () => string,
+): JoinOutcome {
+  const pending = room.pendingJoins.find((p) => p.waitId === waitId);
+  if (pending === undefined) return { room, ok: false, code: 'REJECTED' };
+  const cleaned: Room = { ...room, pendingJoins: room.pendingJoins.filter((p) => p.waitId !== waitId) };
+  return seatTo(cleaned, seatId, pending.name, clock, newToken);
+}
+
+export function rejectJoin(room: Room, waitId: string): Room {
+  return { ...room, pendingJoins: room.pendingJoins.filter((p) => p.waitId !== waitId) };
+}
+
+export function markSeen(room: Room, seatId: string, clock: Clock, online: boolean): Room {
+  return {
+    ...room,
+    seats: room.seats.map((s) => (s.seatId === seatId ? { ...s, online, lastSeenMs: clock.now() } : s)),
+  };
+}
+
+/**
+ * 掉线转 RuleBot 托管。
+ *
+ * 课堂上一台机器死机、全班等它 —— 07 §R3 点名的头号故障模式之一。
+ * 转托管之后那一队照常出牌（RuleBot 是确定的、瞬时的、免费的），
+ * 学生修好机器重新进场就自动收回控制权（`seatTo` 把 controller 改回 human）。
+ *
+ * ⚠️ 转托管**不改变任何经济状态**，只改「谁来决定」。所以可以随时来回切，
+ *    账上不留痕迹 —— 留痕迹的是它替你做的那些动作，那些照常进事件日志。
+ */
+export function takeOverOffline(room: Room, clock: Clock, graceMs: number): Room {
+  const now = clock.now();
+  const due = (s: SeatSlot): boolean =>
+    s.controller === 'human' && s.token !== '' && !s.online && now - s.lastSeenMs > graceMs;
+  // 没人该转就**原样返回**（引用相等）。调用方拿它当「有没有变」的判据，
+  // 每次都造新对象会让每一次心跳都触发一次全班广播
+  if (!room.seats.some(due)) return room;
+  return {
+    ...room,
+    seats: room.seats.map((s) => (due(s) ? { ...s, controller: 'bot' as const } : s)),
+  };
+}
+
+export function setController(room: Room, seatId: string, controller: ControllerKind): Room {
+  return { ...room, seats: room.seats.map((s) => (s.seatId === seatId ? { ...s, controller } : s)) };
+}
+
+// ============================================================================
+// 组提交
+// ============================================================================
+
+export type StageOutcome =
+  | { readonly room: Room; readonly ok: true; readonly staged: number }
+  | { readonly room: Room; readonly ok: false; readonly code: SubmitErrorCode };
+
+/**
+ * 收下一个席位本组的排队。**只入库，不执行** —— 执行要等屏障凑齐。
+ *
+ * 冻结时拒收（M5 验收第 5 条「所有提交被拒」）。这里拒的是**提交**不是**编辑**：
+ * 学生可以继续在自己屏幕上填表，只是按不下去提交键 ——
+ * 讲师讲解时把大家的输入也冻掉，只会换来一片「我打不了字」。
+ */
+export function stageGroup(
+  room: Room,
+  token: string,
+  groupKey: string,
+  queue: readonly WireQueued[],
+  clock: Clock,
+): StageOutcome {
+  if (clock.frozen()) return { room, ok: false, code: 'FROZEN' };
+  const seat = findSeatByToken(room, token);
+  if (seat === null) return { room, ok: false, code: 'BAD_TOKEN' };
+  if (room.roomPhase !== 'playing') return { room, ok: false, code: 'NOT_PLAYING' };
+
+  const g = currentGroup(room);
+  if (g === null) return { room, ok: false, code: 'NOT_PLAYING' };
+  if (g.key !== groupKey) return { room, ok: false, code: 'WRONG_GROUP' };
+
+  // D14 第三层 / D15：默认不分角色，这道闸整体是关的
+  for (const q of queue) {
+    if (!canSubmit(seat.role, q.action, room.roleAclEnabled)) {
+      return { room, ok: false, code: 'ROLE_DENIED' };
+    }
+  }
+
+  // ⚠️ 席位只能替自己提交。客户端可以手搓一个 POST，所以**不信它给的 seatId**，
+  //    一律按 token 认出来的席位覆盖掉。
+  const staged: readonly Staged[] = queue.map((q, i) => ({
+    id: room.nextId + i,
+    seatId: seat.seatId,
+    label: q.label,
+    action: { ...q.action, seatId: seat.seatId },
+  }));
+
+  return {
+    room: {
+      ...room,
+      nextId: room.nextId + staged.length,
+      seats: room.seats.map((s) =>
+        s.seatId === seat.seatId ? { ...s, ready: true, queue: staged, lastSeenMs: clock.now(), online: true } : s,
+      ),
+    },
+    ok: true,
+    staged: staged.length,
+  };
+}
+
+/** 屏障是否凑齐：所有还在场的人类席位都提交了（机器人与破产席位不等） */
+export function barrierMet(room: Room): boolean {
+  return !room.seats.some((s) => {
+    const seat = room.state.seats.find((x) => x.id === s.seatId);
+    if (seat?.bankrupt === true) return false;
+    if (s.controller === 'bot') return false;
+    if (s.token === '') return false; // 还没人坐的席位不等
+    return !s.ready;
+  });
+}
+
+/**
+ * 屏障凑齐（或被强推）→ 把本组所有排队合并下发，然后推进光标。
+ *
+ * 失败的动作**不中断**其余动作：引擎保证失败时 `state === 入参`（引用相等），
+ * 所以跳过它继续下一条是安全的。拒绝理由收集起来一次性广播，
+ * 而不是让某一队的手滑把全班卡住。
+ */
+export function runGroup(room: Room, clock: Clock, timings: Timings): Room {
+  const g = currentGroup(room);
+  if (g === null) return room;
+
+  let state = room.state;
+  const rejections: WireRejection[] = [];
+  const moves: Move[] = [];
+
+  // 托管席位现推现填 —— 那一队不该因为「没人点提交」把全班卡住
+  const all: readonly Staged[] = [...room.seats.flatMap((s) => [...s.queue]), ...botActionsFor(room, g.group)];
+
+  // 「随时进行」的步要求本季第 1 步已经跑过（第 1 步才记下期初余额，
+  // 在它之前动现金会让第 22 步的对账 (1)+(20)−(21) 对不上）
+  const hasAnytime = all.some((q) => room.rules.processFlow.quarterlyAnytimeSteps.includes(q.action.step));
+  if (hasAnytime && state.phase === 'quarter' && state.step === 0) {
+    const warmed = advanceTo(state, positionIndex(state) + 1, room.rules, room.session);
+    if (warmed.ok) {
+      state = warmed.state;
+      moves.push({ t: 'advance', index: positionIndex(state) });
+    }
+  }
+
+  const ordered = dispatchOrder(
+    all,
+    room.state.seats.map((s) => s.id),
+    room.rules,
+  );
+  for (const q of ordered) {
+    const blocked = undispatchable(q.action, g.group, state.phase, room.rules);
+    if (blocked !== null) {
+      rejections.push({
+        label: q.label,
+        seatId: q.seatId,
+        reason: { code: blocked.code, message: blocked.code, step: q.action.step, seatId: q.seatId },
+      });
+      continue;
+    }
+    const result = apply(state, q.action, room.rules, room.session);
+    if (result.ok) {
+      state = result.state;
+      moves.push({ t: 'action', action: q.action });
+    } else {
+      rejections.push({ label: q.label, seatId: q.seatId, reason: result.reason });
+    }
+  }
+
+  // 推到本组末尾
+  const base = positionIndex({ year: state.year, phase: state.phase, quarter: state.quarter, step: 0 });
+  const target = base + g.group.lastStep;
+  if (positionIndex(state) < target) {
+    const advanced = advanceTo(state, target, room.rules, room.session);
+    if (advanced.ok) {
+      state = advanced.state;
+      moves.push({ t: 'advance', index: target });
+    } else {
+      rejections.push({ label: g.group.title, seatId: '', reason: advanced.reason });
+    }
+  }
+
+  let next: Room = {
+    ...room,
+    state,
+    seats: room.seats.map((s) => ({ ...s, ready: false, queue: [] })),
+    rejections,
+    moves: [...room.moves, ...moves],
+    groupDeadline: null,
+  };
+  next = rescue(next);
+  next = settleInsolvency(next);
+  next = openGroupDeadline(next, clock, timings);
+  return maybeOpenDraft(next);
+}
+
+/**
+ * D6 第一级：现金为负就按流动性梯度自动清算。
+ *
+ * 与 `runner.ts` 里那一段逐字同构 —— 联机和无头跑出来的必须是同一局，
+ * 否则「批量模拟调出来的数值」在课堂上不成立。
+ */
+function rescue(room: Room): Room {
+  let state = room.state;
+  const moves: Move[] = [];
+  for (const seat of state.seats) {
+    if (seat.bankrupt || seat.cashFen >= 0) continue;
+    const plan = liquidationPlan(seat, room.rules, -seat.cashFen, state.step);
+    for (const step of plan) {
+      const cur = state.seats.find((s) => s.id === seat.id);
+      if (cur === undefined || cur.cashFen >= 0) break;
+      const r = apply(state, step.action, room.rules, room.session);
+      if (r.ok) {
+        state = r.state;
+        moves.push({ t: 'action', action: step.action });
+      }
+    }
+  }
+  if (moves.length === 0) return room;
+  return { ...room, state, moves: [...room.moves, ...moves] };
+}
+
+/** D6 第三级：年末结账后仍为负记一个「资不抵债年」，连续两年出局 */
+function settleInsolvency(room: Room): Room {
+  const s = room.state;
+  // 年末走完之后光标已经规约到下一年年初（或 finished）
+  const yearJustEnded = (s.phase === 'yearStart' && s.step === 0 && s.year > 1) || s.phase === 'finished';
+  if (!yearJustEnded) return room;
+
+  const years = new Map(room.insolventYears.map((i) => [i.seatId, i.years]));
+  const seats = s.seats.map((seat) => {
+    if (seat.bankrupt) return seat;
+    if (seat.cashFen >= 0) {
+      years.set(seat.id, 0);
+      return seat;
+    }
+    const streak = (years.get(seat.id) ?? 0) + 1;
+    years.set(seat.id, streak);
+    return streak >= 2 ? { ...seat, bankrupt: true } : seat;
+  });
+  return {
+    ...room,
+    state: { ...s, seats },
+    insolventYears: [...years].map(([seatId, y]) => ({ seatId, years: y })),
+  };
+}
+
+function openGroupDeadline(room: Room, clock: Clock, timings: Timings): Room {
+  if (timings.groupTimeoutMs <= 0) return { ...room, groupDeadline: null };
+  return { ...room, groupDeadline: deadlineIn(clock, timings.groupTimeoutMs) };
+}
+
+// ============================================================================
+// 机器人托管
+// ============================================================================
+
+const BOT: Advisor = createRuleBot('托管');
+
+/** 给 M7 接 LLM 时换实现留的口子；v1 只有 RuleBot（07 §LLM） */
+export function botAdvisor(): Advisor {
+  return BOT;
+}
+
+function planFor(room: Room, seatId: string): YearPlan {
+  const found = room.plans.find((p) => p.seatId === seatId);
+  if (found !== undefined) return found.plan;
+  return BOT.planYear(redactFor(seatId, room.state, room.rules, room.session), room.rules);
+}
+
+/** 托管席位在本组要提交的动作。走的是 RuleBot —— 与 golden CI 那条路径同一份 */
+function botActionsFor(room: Room, group: StepGroup): readonly Staged[] {
+  const out: Staged[] = [];
+  // 与人类排队 id 不冲突即可；先后由 dispatchOrder 决定，不由 id 决定
+  let id = room.nextId + 1_000_000;
+  for (const slot of room.seats) {
+    if (slot.controller !== 'bot') continue;
+    const seat = room.state.seats.find((s) => s.id === slot.seatId);
+    if (seat === undefined || seat.bankrupt) continue;
+    const plan = planFor(room, slot.seatId);
+    const obs = redactFor(slot.seatId, room.state, room.rules, room.session);
+
+    // 现金为负就走 D6 第二级 —— 高利贷
+    if (room.state.phase === 'quarter' && seat.cashFen < 0) {
+      const loan = emergencyLoan(seat, room.rules);
+      if (loan !== null && group.decisionSteps.some((m) => m.step === loan.step)) {
+        out.push({ id: id++, seatId: slot.seatId, label: loan.type, action: loan });
+      }
+    }
+
+    for (const meta of group.decisionSteps) {
+      // 年初第 3 / 4 步归订货会流程，不走这里
+      if (meta.phase === 'yearStart' && (meta.step === 3 || meta.step === 4)) continue;
+      const module = stepModule(meta.phase, meta.step);
+      if (module === null || module.meta.actions.length === 0) continue;
+      for (const action of BOT.act(obs, plan, module.meta, room.rules)) {
+        out.push({ id: id++, seatId: slot.seatId, label: action.type, action });
+      }
+    }
+  }
+  return out;
+}
+
+// ============================================================================
+// 订货会
+// ============================================================================
+
+/**
+ * 开订货会。
+ *
+ * ⚠️ 时点必须是**年初第 2 步之后、第 3 步之前** —— 与无头的 `runner.ts`
+ *    （那边是 `pos.step === 2`）和单机热座的 App.tsx 完全同一个时点。
+ *    第 3 步是广告投放（真扣款）、第 4 步是登记订单，两者都是订货会的结果落账，
+ *    所以会必须开在它们前面。
+ *
+ *    这里要自己把光标推到第 2 步：年初组的 `lastStep` 是 8，
+ *    直接跑组会**一口气冲到第 8 步**，把订货会整场跳过去 ——
+ *    而现象是「第二年开始大家都没有新订单」，没人会想到是时点问题。
+ *
+ * 第一年没有订货会：两张赠单直接给，广告费投放表也是从第二年才有（image18）。
+ */
+function maybeOpenDraft(room: Room): Room {
+  const s = room.state;
+  if (s.phase !== 'yearStart' || room.roomPhase === 'draft') return room;
+  if (room.meetingDoneYear >= s.year) return room;
+  const hasMeeting = s.year >= 2 || !room.rules.orderMeeting.year1HasNoOrderMeeting;
+  if (!hasMeeting) return { ...room, meetingDoneYear: s.year };
+
+  let state = s;
+  const moves: Move[] = [];
+  if (s.step < 2) {
+    // 跑掉年初第 1、2 两个自动步（结转上年利润、新年度规划会议），它们没有现金流动
+    const warmed = advanceTo(s, positionIndex(s) + (2 - s.step), room.rules, room.session);
+    if (!warmed.ok) return room;
+    state = warmed.state;
+    moves.push({ t: 'advance', index: positionIndex(state) });
+  }
+
+  const opened: Room = { ...room, state, moves: [...room.moves, ...moves] };
+  return {
+    ...opened,
+    roomPhase: 'draft',
+    draftRound: 'trial',
+    draft: null,
+    trialHeat: [],
+    turnDeadline: null,
+    plans: state.seats.map((seat) => ({ seatId: seat.id, plan: planFor(opened, seat.id) })),
+    seats: room.seats.map((x) => ({ ...x, trialAds: [], formalAds: [], adsSubmittedRound: 'none' as const })),
+  };
+}
+
+export function submitAds(
+  room: Room,
+  token: string,
+  round: 'trial' | 'formal',
+  ads: readonly AdSpend[],
+  clock: Clock,
+  timings: Timings,
+): Room {
+  if (clock.frozen()) return room;
+  const seat = findSeatByToken(room, token);
+  if (seat === null || room.roomPhase !== 'draft') return room;
+  if (room.draftRound !== round || room.draft !== null) return room;
+
+  const seats = room.seats.map((s) =>
+    s.seatId === seat.seatId
+      ? round === 'trial'
+        ? { ...s, trialAds: ads, adsSubmittedRound: 'trial' as const }
+        : { ...s, formalAds: ads, adsSubmittedRound: 'formal' as const }
+      : s,
+  );
+  return maybeStartSelection({ ...room, seats }, clock, timings);
+}
+
+/** 广告全交齐了就开始挑单。这就是 D5 的**密封投放屏障** */
+function maybeStartSelection(room: Room, clock: Clock, timings: Timings): Room {
+  if (room.draft !== null) return room;
+  const round = room.draftRound;
+  const waiting = room.seats.some((s) => {
+    const seat = room.state.seats.find((x) => x.id === s.seatId);
+    if (seat?.bankrupt === true) return false;
+    if (s.controller === 'bot' || s.token === '') return false;
+    return s.adsSubmittedRound !== round;
+  });
+  if (waiting) return room;
+
+  // 托管席位的投放由 RuleBot 出（与 runner.ts 同一条路径）
+  const seats = room.seats.map((s) => {
+    if (s.adsSubmittedRound === round) return s;
+    const bid = BOT.bid(redactFor(s.seatId, room.state, room.rules, room.session), planFor(room, s.seatId), room.rules, null);
+    return round === 'trial'
+      ? { ...s, trialAds: bid.ads, adsSubmittedRound: 'trial' as const }
+      : { ...s, formalAds: bid.ads, adsSubmittedRound: 'formal' as const };
+  });
+
+  const ads = seats.map((s) => ({ seatId: s.seatId, ads: round === 'trial' ? s.trialAds : s.formalAds }));
+  return openTurn({ ...room, seats, draft: startDraft(round, room.state, room.rules, room.session, ads) }, clock, timings);
+}
+
+function openTurn(room: Room, clock: Clock, timings: Timings): Room {
+  if (room.draft === null) return { ...room, turnDeadline: null };
+  const turn = currentTurn(room.draft);
+  if (turn === null) return { ...room, turnDeadline: null };
+  const slot = room.seats.find((s) => s.seatId === turn.bidder.seatId);
+  // 托管席位不需要倒计时 —— 它在下一次 tick 里立刻出牌
+  if (slot === undefined || slot.controller === 'bot') return { ...room, turnDeadline: null };
+  return { ...room, turnDeadline: timings.turnTimeoutMs > 0 ? deadlineIn(clock, timings.turnTimeoutMs) : null };
+}
+
+export function draftPick(room: Room, token: string, orderId: number | null, clock: Clock, timings: Timings): Room {
+  if (clock.frozen()) return room;
+  const seat = findSeatByToken(room, token);
+  if (seat === null || room.draft === null) return room;
+  const turn = currentTurn(room.draft);
+  if (turn === null || turn.bidder.seatId !== seat.seatId) return room;
+
+  const next = orderId === null ? passCell(room.draft, room.rules) : pick(room.draft, orderId, room.rules);
+  return afterDraftStep({ ...room, draft: next }, clock, timings);
+}
+
+/** 一轮挑完 → 试探轮整体收回、进正式轮；正式轮挑完 → 落账 */
+function afterDraftStep(room: Room, clock: Clock, timings: Timings): Room {
+  const d = room.draft;
+  if (d === null) return room;
+  if (!draftFinished(d)) return openTurn(room, clock, timings);
+
+  if (room.draftRound === 'trial') {
+    // ③ 全部收回 —— 试选走的是纯函数，真实状态从未被改动，所以这里只要丢掉它。
+    //    这就是 D5「整体回滚」在不可变状态下的样子：回滚 = 丢弃一个对象。
+    return {
+      ...room,
+      draftRound: 'formal',
+      draft: null,
+      turnDeadline: null,
+      trialHeat: heatOf(d).map((h) => ({
+        market: h.cell.market,
+        product: h.cell.product,
+        contenders: h.contenders,
+        unsold: h.unsold,
+      })),
+      seats: room.seats.map((s) => ({ ...s, adsSubmittedRound: 'trial' as const })),
+    };
+  }
+  return closeDraft(room, clock, timings);
+}
+
+/** 正式轮结束：第 3 步扣广告费、第 4 步登记订单，都走正规 `apply()` */
+function closeDraft(room: Room, clock: Clock, timings: Timings): Room {
+  const draft = room.draft;
+  if (draft === null) return room;
+  let state = room.state;
+  const moves: Move[] = [];
+  const rejections: WireRejection[] = [];
+
+  const submit = (action: Action): void => {
+    const r = apply(state, action, room.rules, room.session);
+    if (r.ok) {
+      state = r.state;
+      moves.push({ t: 'action', action });
+    } else {
+      rejections.push({ label: action.type, seatId: action.seatId, reason: r.reason });
+    }
+  };
+
+  for (const slot of room.seats) {
+    if (slot.formalAds.length > 0) submit({ type: 'payAdvertising', seatId: slot.seatId, step: 3, ads: slot.formalAds });
+  }
+  for (const slot of room.seats) {
+    const won: readonly Order[] = awardsFor(draft, slot.seatId);
+    if (won.length > 0) submit({ type: 'registerOrders', seatId: slot.seatId, step: 4, orders: won });
+  }
+
+  return openGroupDeadline(
+    {
+      ...room,
+      state,
+      draft: null,
+      turnDeadline: null,
+      roomPhase: 'playing',
+      meetingDoneYear: state.year,
+      moves: [...room.moves, ...moves],
+      rejections,
+    },
+    clock,
+    timings,
+  );
+}
+
+export function draftAutoFinish(room: Room, clock: Clock, timings: Timings): Room {
+  if (room.draft === null) return room;
+  return afterDraftStep({ ...room, draft: autoFinish(room.draft, room.rules) }, clock, timings);
+}
+
+/** 只让当前这一位出一手（RuleBot 的 pickBest），不像 autoFinish 那样一口气跑完全场 */
+function pickOne(draft: DraftState, rules: Rules): DraftState {
+  const turn = currentTurn(draft);
+  if (turn === null) return draft;
+  const committed = draft.committed.find((c) => c.seatId === turn.bidder.seatId)?.qty ?? 0;
+  const choice = pickBest(draft.remaining, turn.bidder, committed);
+  return choice === null ? passCell(draft, rules) : pick(draft, choice.id, rules);
+}
+
+// ============================================================================
+// 时钟驱动
+// ============================================================================
+
+/**
+ * 心跳。**倒计时不是定时器，是被轮询的虚拟时间断言**（见 clock.ts）——
+ * 所以「时间到了会发生什么」全部集中在这一个函数里，而冻结时它整个不做事。
+ *
+ * 返回 `changed` 让调用方决定要不要广播：轮询很频繁，绝大多数 tick 什么都没发生。
+ */
+export function tick(room: Room, clock: Clock, timings: Timings): { room: Room; changed: boolean } {
+  if (clock.frozen()) return { room, changed: false };
+  let next = room;
+  let changed = false;
+
+  // 订货会：托管席位立刻出牌；真人超时自动 pass
+  if (next.draft !== null) {
+    const turn = currentTurn(next.draft);
+    if (turn !== null) {
+      const slot = next.seats.find((s) => s.seatId === turn.bidder.seatId);
+      if (slot === undefined || slot.controller === 'bot') {
+        next = afterDraftStep({ ...next, draft: pickOne(next.draft, next.rules) }, clock, timings);
+        changed = true;
+      } else if (expired(clock, next.turnDeadline)) {
+        // 07 §R4：超时**自动 pass 且本轮不再轮到该队**
+        next = afterDraftStep({ ...next, draft: timeoutPass(next.draft, next.rules) }, clock, timings);
+        changed = true;
+      }
+    }
+  }
+
+  // 广告投放阶段：托管席位自己交，交齐就开挑
+  if (next.roomPhase === 'draft' && next.draft === null) {
+    const before = next.seats.map((s) => s.adsSubmittedRound).join(',');
+    next = maybeStartSelection(next, clock, timings);
+    if (next.draft !== null || next.seats.map((s) => s.adsSubmittedRound).join(',') !== before) changed = true;
+  }
+
+  // 组屏障：全到齐、或组倒计时到点
+  if (next.roomPhase === 'playing' && next.state.phase !== 'finished') {
+    // 从存档恢复时房间直接是 playing，可能正停在「该开订货会」的位置上
+    const opened = maybeOpenDraft(next);
+    if (opened.roomPhase === 'draft') return { room: opened, changed: true };
+    next = opened;
+
+    const due = expired(clock, next.groupDeadline);
+    const anyoneSeated = next.seats.some((s) => s.token !== '' && s.controller === 'human');
+    if ((barrierMet(next) && (anyoneSeated || allBots(next))) || due) {
+      next = runGroup(next, clock, timings);
+      changed = true;
+    }
+  }
+
+  return { room: next, changed };
+}
+
+function allBots(room: Room): boolean {
+  return room.seats.every((s) => s.controller === 'bot');
+}
+
+// ============================================================================
+// 讲师
+// ============================================================================
+
+/**
+ * 讲师修正（上帝模式）。
+ *
+ * D10 R10：它是**正规引擎 action**，不是后门 —— 走同一条 `apply()`、
+ * 产生 `cause:'instructor'` 的事件、进日志进快照、可回放可导出。
+ * 07 §C.6：课堂权威靠透明维持，所以受影响的队伍看得见这一笔和它的理由。
+ */
+export function instructorAdjust(room: Room, seatId: string, amountW: number, note: string): Room {
+  const action: Action = { type: 'instructorAdjust', seatId, step: 0, amount: amountW, note };
+  const r = apply(room.state, action, room.rules, room.session);
+  if (!r.ok) return { ...room, rejections: [{ label: action.type, seatId, reason: r.reason }] };
+  return { ...room, state: r.state, moves: [...room.moves, { t: 'action', action }], rejections: [] };
+}
+
+export function startPlaying(room: Room, clock: Clock, timings: Timings): Room {
+  if (room.roomPhase !== 'lobby') return room;
+  return maybeOpenDraft(openGroupDeadline({ ...room, roomPhase: 'playing' }, clock, timings));
+}
+
+/** 讲师强推本组（「别等了，开始讲评」） */
+export function forceGroup(room: Room, clock: Clock, timings: Timings): Room {
+  if (room.roomPhase !== 'playing') return room;
+  return runGroup(room, clock, timings);
+}
+
+// ============================================================================
+// 出站视图
+// ============================================================================
+
+export function roomInfo(room: Room, clock: Clock): RoomInfo {
+  const seats: readonly SeatSummary[] = room.seats.map((s) => {
+    const seat = room.state.seats.find((x) => x.id === s.seatId);
+    return {
+      seatId: s.seatId,
+      name: s.name,
+      controller: s.controller,
+      online: s.online,
+      ready: s.ready,
+      bankrupt: seat?.bankrupt ?? false,
+    };
+  });
+  return {
+    code: room.code,
+    roomPhase: room.state.phase === 'finished' ? 'finished' : room.roomPhase,
+    frozen: clock.frozen(),
+    year: room.state.year,
+    quarter: room.state.quarter,
+    totalYears: room.rules.global.years,
+    seats,
+    group: groupInfoOf(room),
+    groupRemainingMs: remainingMs(clock, room.groupDeadline),
+    pendingJoins: room.pendingJoins.length,
+  };
+}
+
+/**
+ * 一个客户端的「不含流水」那一半。
+ *
+ * 整块替换，所以**不可能漏字段** —— 这是 protocol.ts 顶部那段话的落地：
+ * 逐字段同步是「看起来对、偶尔错」的做法，M4 刚被它咬过一口。
+ */
+export function headFor(room: Room, seatId: string): ClientHead {
+  const { log: _log, ...head } = viewFor(seatId, room.state, room.rules, room.session, null);
+  return head;
+}
+
+/** 某席位从第 sinceSeq 号之后的新流水 */
+export function eventsSince(room: Room, seatId: string, sinceSeq: number): readonly GameState['log'][number][] {
+  return room.state.log.filter((e) => e.seatId === seatId && e.seq > sinceSeq);
+}
+
+/**
+ * 订货会视图，**已遮蔽**。
+ *
+ * `adFen` 只有自己那一行有数字，别队一律 `null` —— 这是 D5 密封两轮投标在联机下的实现。
+ * M3 单机那道幕布只挡眼睛不挡数据（R-23）；这里挡的是数据本身：
+ * 别队的金额从来没有离开过服务端进程。
+ */
+export function draftViewFor(room: Room, seatId: string, clock: Clock): DraftView | null {
+  if (room.roomPhase !== 'draft') return null;
+  const d = room.draft;
+  const slot = room.seats.find((s) => s.seatId === seatId);
+  const heat = room.trialHeat;
+
+  if (d === null) {
+    return {
+      round: room.draftRound,
+      year: room.state.year,
+      cellIndex: 0,
+      cellCount: 0,
+      cell: null,
+      ranking: [],
+      remaining: [],
+      turnSeatId: null,
+      turnRemainingMs: null,
+      myAwards: [],
+      heat,
+      needAds: slot !== undefined && slot.adsSubmittedRound !== room.draftRound,
+      finished: false,
+    };
+  }
+
+  const entry = d.pool.cells[d.cellIndex];
+  const turn = currentTurn(d);
+  return {
+    round: d.round,
+    year: d.year,
+    cellIndex: d.cellIndex,
+    cellCount: d.pool.cells.length,
+    cell:
+      entry === undefined
+        ? null
+        : { market: entry.cell.market, product: entry.cell.product, unitPriceFen: cellUnitPriceFen(d) },
+    ranking: d.queue.map((b, i) => ({
+      seatId: b.seatId,
+      rank: i + 1,
+      // ★ 密封：只有自己那一行有数字
+      adFen:
+        b.seatId === seatId && entry !== undefined
+          ? (b.ads.find((a) => a.market === entry.cell.market && a.product === entry.cell.product)?.amountFen ?? 0)
+          : null,
+    })),
+    remaining: d.remaining,
+    turnSeatId: turn === null ? null : turn.bidder.seatId,
+    turnRemainingMs: remainingMs(clock, room.turnDeadline),
+    myAwards: awardsFor(d, seatId),
+    heat: d.round === 'formal' ? heat : [],
+    needAds: false,
+    finished: draftFinished(d),
+  };
+}
+
+/** 成绩导出用的排名 */
+export function standings(
+  room: Room,
+): readonly { readonly seatId: string; readonly name: string; readonly equityFen: number; readonly cashFen: number; readonly bankrupt: boolean }[] {
+  return [...room.state.seats]
+    .map((s) => ({ seatId: s.id, name: s.name, equityFen: ownersEquity(s), cashFen: s.cashFen, bankrupt: s.bankrupt }))
+    .sort((a, b) => b.equityFen - a.equityFen);
+}

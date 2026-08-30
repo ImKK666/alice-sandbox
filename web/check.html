@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta name="renderer" content="webkit" />
+    <meta charset="UTF-8" />
+    <title>环境自检 · 企业经营模拟沙盘</title>
+    <style>
+      body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; margin: 40px; line-height: 1.8; }
+      h1 { font-size: 20px; }
+      table { border-collapse: collapse; margin: 16px 0; }
+      td, th { border: 1px solid #ccc; padding: 6px 14px; text-align: left; }
+      .ok { color: #0a7d28; font-weight: bold; }
+      .bad { color: #b00020; font-weight: bold; }
+      .sample { font-size: 22px; border: 1px solid #ddd; padding: 12px; margin: 8px 0; }
+      .tnum { font-family: Consolas, ui-monospace, "Microsoft YaHei", sans-serif; font-variant-numeric: tabular-nums; }
+      .cjk { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; }
+      /* IE 兼容模式的大字提示（M6 验收第 7 条）。
+         关键在于它是**纯 HTML 默认可见**的：IE 什么脚本都不用跑就能看到这段字。
+         隐藏它的那行脚本写成 `type="module"` —— **IE 完全忽略 module 脚本**，
+         于是「现代浏览器隐藏、IE 保留」不需要任何特性检测，也不怕脚本报错。
+         白屏是这条验收要防的东西，而白屏恰恰是「靠脚本显示提示」的典型结局。 */
+      #ie-warning {
+        background: #b00020; color: #fff; padding: 24px; margin: -40px -40px 24px;
+        font-size: 28px; line-height: 1.6; font-weight: bold;
+      }
+      #ie-warning small { display: block; font-size: 18px; font-weight: normal; margin-top: 8px; }
+      /* `@supports` 是 IE11 完全不认识的语法：它跳过整块，提示留着；现代浏览器一上来就隐藏 */
+      @supports (display: grid) {
+        #ie-warning { display: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 纯 HTML 自检页，**不依赖 React、不依赖构建**。
+         直接把这个文件丢给机房的机器打开就能看结果。 -->
+    <div id="ie-warning">
+      这个页面需要「极速模式」
+      <small>
+        你现在用的是 IE 兼容内核。请点浏览器地址栏右侧那个「闪电 / e」图标，切换到极速模式（或改用
+        Chrome、Edge），然后刷新本页。
+      </small>
+    </div>
+    <h1>环境自检</h1>
+    <table id="report"></table>
+
+    <h2>中文字体样张</h2>
+    <div class="sample cjk">企业经营模拟沙盘 · 综合费用表 · 设备维护费 · 应收款贴现</div>
+
+    <h2>金额列数字宽度（必须每列对齐）</h2>
+    <div class="sample tnum">
+      1,111<br />
+      8,888<br />
+      1,234<br />
+      −56
+    </div>
+    <p>上面四行的每一位数字必须严格上下对齐。不齐说明这台机器上 tabular-nums 没生效——
+      检查金额列的字体栈有没有把带 tnum 的西文字体放在中文字体<b>前面</b>。</p>
+
+    <script>
+      var rows = [];
+      function add(name, value, ok) {
+        rows.push(
+          '<tr><th>' + name + '</th><td>' + value +
+          '</td><td class="' + (ok === null ? '' : ok ? 'ok' : 'bad') + '">' +
+          (ok === null ? '' : ok ? '正常' : '有问题') + '</td></tr>'
+        );
+      }
+
+      var ua = navigator.userAgent;
+      var isIE = /MSIE |Trident\//.test(ua);
+      add('User-Agent', ua, null);
+      add('IE 内核', isIE ? '是——请切换到极速模式' : '否', !isIE);
+
+      var m = /(Chrome|CriOS)\/(\d+)/.exec(ua);
+      var chromeVer = m ? parseInt(m[2], 10) : 0;
+      add('Chromium 版本', chromeVer || '未识别', chromeVer === 0 ? null : chromeVer >= 114);
+
+      add('窗口宽度', window.innerWidth + ' px', window.innerWidth >= 1280);
+      add('屏幕分辨率', screen.width + ' × ' + screen.height, null);
+      add('devicePixelRatio', window.devicePixelRatio, null);
+
+      add('View Transitions API', document.startViewTransition ? '支持' : '不支持（会降级为瞬间切换）', null);
+      add('CSS :has()', CSS.supports && CSS.supports('selector(:has(*))') ? '支持' : '不支持', null);
+      add('ES modules', 'noModule' in document.createElement('script') ? '支持' : '不支持', 'noModule' in document.createElement('script'));
+
+      var canDownload = 'download' in document.createElement('a');
+      add('<a download> 导出', canDownload ? '支持' : '不支持', canDownload);
+      add('secure context', window.isSecureContext ? '是' : '否（http 明文，剪贴板 API 不可用）', null);
+
+      document.getElementById('report').innerHTML =
+        '<tr><th>项目</th><th>值</th><th>判定</th></tr>' + rows.join('');
+    </script>
+  </body>
+</html>

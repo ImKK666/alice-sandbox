@@ -1,0 +1,14 @@
+{
+  "//": "构建脚本自己的类型检查（vite.config.ts）。它跑在 Node 上，允许 npm 依赖与 node:。",
+  "compilerOptions": {
+    "target": "es2023",
+    "lib": ["es2023"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "noEmit": true,
+    "types": ["node"],
+    "strict": true,
+    "skipLibCheck": true
+  },
+  "include": ["vite.config.ts"]
+}

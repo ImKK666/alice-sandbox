@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <!-- 必须在 head 最前：国产双核浏览器（360/QQ/搜狗）默认可能用 IE 内核起页面，
+         这一行强制走 webkit 内核。放在 title 之后就可能来不及生效。 -->
+    <meta name="renderer" content="webkit" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1440" />
+    <title>企业经营模拟沙盘 · 电子版</title>
+    <!-- PWA（M6 / 07 §C.3）：HTTPS 下Alice 老师可以「添加到程序坞」，得到一个双击图标入口。
+         不用签名、不用公证、不用 $99 开发者账号 —— D12 那个需求最省事的解法。 -->
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <meta name="theme-color" content="#16323f" />
+    <style>
+      /* IE 兼容模式的大字提示（M6 验收第 7 条）：**默认可见，用 CSS 隐藏，不用 JS**。
+         `@supports` 是 IE11 完全不认识的语法 —— 它会把整个块跳过，于是提示留在页面上；
+         现代浏览器认识它，一上来就隐藏，没有闪烁。
+         用 JS 隐藏的话要么闪一下（等 bundle 加载），要么在 IE 里因为脚本报错而永远不隐藏。 */
+      @supports (display: grid) {
+        #ie-warning { display: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- IE 兼容模式的大字提示（M6 验收第 7 条）。纯 HTML 默认可见；
+         隐藏它的脚本是 type="module"，而 **IE 完全忽略 module 脚本** ——
+         于是「现代浏览器隐藏、IE 保留」不需要特性检测，也不怕脚本报错。
+         主应用本身就是一个 module，IE 下它压根不会执行，页面会是白的 ——
+         这段字就是那块白屏的替代品。 -->
+    <div id="ie-warning" style="background:#b00020;color:#fff;padding:24px;font:bold 28px/1.6 sans-serif">
+      这个页面需要「极速模式」
+      <div style="font:normal 18px/1.6 sans-serif;margin-top:8px">
+        你现在用的是 IE 兼容内核。请点地址栏右侧那个「闪电 / e」图标切换到极速模式（或改用
+        Chrome、Edge），然后刷新本页。
+      </div>
+    </div>
+    <div id="root"></div>
+    <noscript>本页需要 JavaScript。请用 Chrome / Edge 打开，或在双核浏览器里切换到「极速模式」。</noscript>
+    <script type="module" src="./main.tsx"></script>
+    <script>
+      // SW 只在 secure context 下注册。http://localhost 也算 secure，所以本地开发照常；
+      // 注册失败一律吞掉 —— 它是纯加速，挂了不该影响上课
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('./sw.js').catch(function () {});
+        });
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "//": [
+    "PWA 清单（M6 / 07 §C.3）。D13 把服务放上 HTTPS 之后，「安装为应用」才成为可能 ——",
+    "原方案跑在 http://192.168.x.x 上，那不是 secure context，SW 与 PWA 都用不了。",
+    "",
+    "它解决的是 D12 那个问题：Alice 老师的程序坞里出现一个图标，双击直接进讲师控台。",
+    "**不用签名、不用公证、不用 $99 开发者账号** —— 这是那个需求最省事的解法。"
+  ],
+  "name": "企业经营模拟沙盘",
+  "short_name": "沙盘",
+  "description": "企业经营模拟沙盘 · 电子版",
+  "start_url": "./?host",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f6f7",
+  "theme_color": "#16323f",
+  "lang": "zh-CN",
+  "icons": [
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

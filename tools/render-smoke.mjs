@@ -1,0 +1,179 @@
+#!/usr/bin/env node
+// tools/render-smoke.mjs —— 界面组件的渲染冒烟
+//
+// `node --test` 跑不了 .tsx（Node 的 type-stripping 不认 JSX），所以界面测试只覆盖了
+// 逻辑模块（hotseat / draft-driver / reports-model / csv / money）。
+// 那些是对的，但留下一个缺口：**组件本身可能一渲染就炸**（hooks 用错、循环依赖、
+// 拿了一个 undefined 的字段），而 tsc 与打包都不会发现。
+//
+// 这里用 Vite 自己的 SSR 加载器把每个组件渲一遍成字符串。不引 jsdom、不引测试框架，
+// 用的是已经在依赖里的 vite + react-dom/server。
+//
+// 覆盖的是「首屏能不能渲出来」，不是交互。交互靠 web/test/hotseat.test.ts 那条
+// 「606 步无死路」的管线测试 —— 两者合起来才是 M3 验收第 2 条。
+
+import React from 'react';
+import { renderToString } from 'react-dom/server';
+import { createServer } from 'vite';
+
+// 引擎与状态层是**纯 TS 没有 JSX**，所以 Node 自己的 type-stripping 就能直接 import。
+// 只有 .tsx 才需要过 Vite。两条路径各自持有一份引擎模块，但引擎全是纯函数 + 值语义，
+// 跨图传数据没有任何影响 —— 这本身也是 D8「零依赖纯函数」的一个副产品。
+import { RULES } from '../engine/rules.ts';
+import { DEV_SESSION, withOverrides } from '../engine/session.ts';
+import { createHotSeat, focusOf, submitGroup } from '../web/state/hotseat.ts';
+import { DEFAULT_ANIMATION } from '../web/board/animate.ts';
+
+const server = await createServer({
+  configFile: 'vite.config.ts',
+  server: { middlewareMode: true },
+  appType: 'custom',
+  logLevel: 'error',
+});
+
+let failed = 0;
+const ok = (name, html) => {
+  if (typeof html !== 'string' || html.length === 0) {
+    console.error(`  ✗ ${name} 渲染出空字符串`);
+    failed++;
+    return;
+  }
+  console.log(`  ✓ ${name}  ${html.length} 字节`);
+};
+
+try {
+  const h = React.createElement;
+
+  const { App, HotSeatApp } = await server.ssrLoadModule('/App.tsx');
+  const { Wizard } = await server.ssrLoadModule('/wizard/Wizard.tsx');
+  const { Reports } = await server.ssrLoadModule('/reports/Reports.tsx');
+  const { Board } = await server.ssrLoadModule('/board/Board.tsx');
+  const { Spike } = await server.ssrLoadModule('/board/Spike.tsx');
+  const { Meeting } = await server.ssrLoadModule('/meeting/Meeting.tsx');
+  const { InstructorConsole } = await server.ssrLoadModule('/instructor/Console.tsx');
+
+  const session = withOverrides(DEV_SESSION, { seed: 'render', teamCount: 3, reportMode: 'manual' });
+  let hs = createHotSeat(RULES, session, ['甲队', '乙队', '丙队']);
+
+  // 开局页（Setup）。渲 HotSeatApp 而不是 App —— App 首屏是「探测有没有服务端」，
+  // SSR 里探测跑不了，渲出来是一个空 div，那样开局设置页就没人测了
+  ok('App · 双模式外壳', renderToString(h(App)));
+  ok('App · 单机开局设置', renderToString(h(HotSeatApp)));
+
+  // 年初整段 → 进 Q1，这样向导渲的是季度组而不是年初
+  hs = submitGroup(hs, focusOf(hs.game).group);
+  const seat = hs.game.seats[0];
+  const noop = () => {};
+
+  ok('Wizard · 第 1 组', renderToString(h(Wizard, { hs, setHs: noop })));
+
+  // 逐组渲一遍：六个组的面板集合各不相同，只渲第一组等于只测了三分之一
+  for (let i = 0; i < 6; i++) {
+    const focus = focusOf(hs.game);
+    if (focus.kind !== 'quarter') break;
+    ok(`Wizard · ${focus.group.title}`, renderToString(h(Wizard, { hs, setHs: noop })));
+    hs = submitGroup(hs, focus.group);
+  }
+
+  // 盘面用**打过几个季度、真的有产线和费用**的席位渲 —— 空席位渲出来 94 格全是灰的，
+  // 等于只测了骨架没测取值
+  ok(
+    'Board · 94 格 + 动画',
+    renderToString(
+      h(Board, { seat, rules: RULES, game: hs.game, animation: DEFAULT_ANIMATION, lastEvents: hs.lastEvents }),
+    ),
+  );
+  // 关掉动画也要渲得出来 —— 动画是纯增强（M4 验收第 4 条）
+  ok(
+    'Board · 关掉动画',
+    renderToString(
+      h(Board, { seat, rules: RULES, game: hs.game, animation: { enabled: false, speed: 1 }, lastEvents: hs.lastEvents }),
+    ),
+  );
+  ok('Spike · M4 第 1 天的验证页', renderToString(h(Spike)));
+  ok(
+    'Reports · 全手填判错档',
+    renderToString(h(Reports, { game: hs.game, rules: RULES, seat, mode: 'manual' })),
+  );
+  ok('InstructorConsole', renderToString(h(InstructorConsole, { hs, setHs: noop })));
+  // 订货会要渲第 3 年：第一年根本没有订货会，第二年也只解锁本地+区域两个市场，
+  // 拿第 1 年去渲等于渲了一张空表，看不出问题
+  const meetingGame = { ...hs.game, year: 3 };
+  ok('Meeting · 订货会首屏', renderToString(h(Meeting, { game: meetingGame, rules: RULES, session, onDone: noop })));
+
+  // ------------------------------------------------------------- 联机（M5）
+  //
+  // 联机那几个组件在真实课堂里才走得到，但「一渲染就炸」这类错误
+  // 与联不联机无关。这里用一帧**手工拼出来的服务端视图**把它们各渲一遍。
+  const { Join } = await server.ssrLoadModule('/net/Join.tsx');
+  const { Online } = await server.ssrLoadModule('/net/Online.tsx');
+  const { HostPanel } = await server.ssrLoadModule('/net/Host.tsx');
+  const { Projector } = await server.ssrLoadModule('/net/Projector.tsx');
+
+  ok('Join · 进场页', renderToString(h(Join, { seats: [], onJoined: noop, onOffline: noop })));
+
+  const roomInfo = {
+    code: 'ABC123',
+    roomPhase: 'playing',
+    frozen: false,
+    year: hs.game.year,
+    quarter: hs.game.quarter,
+    totalYears: RULES.global.years,
+    seats: hs.game.seats.map((s) => ({
+      seatId: s.id,
+      name: s.name,
+      controller: 'human',
+      online: true,
+      ready: false,
+      bankrupt: s.bankrupt,
+    })),
+    group: { key: 'k', title: '融资', firstStep: 1, lastStep: 3, phase: 'quarter' },
+    groupRemainingMs: 45_000,
+    pendingJoins: 0,
+  };
+  ok(
+    'HostPanel · 讲师控台（含全局冻结）',
+    renderToString(h(HostPanel, { hostToken: 'tok', room: roomInfo, animation: DEFAULT_ANIMATION, onAnimation: noop })),
+  );
+  // Online 首屏在拿到第一帧之前显示「连接中」—— 这本身就是要渲对的一屏
+  ok(
+    'Online · 首屏（未连上）',
+    renderToString(
+      h(Online, {
+        seatId: 'S1',
+        seatToken: 't',
+        hostToken: '',
+        rules: RULES,
+        session,
+        onLeave: noop,
+      }),
+    ),
+  );
+  // 投影屏（M6 / 07 §C.6）：独立 URL、只读、大字、无控件。
+  // 教室后排要看得见，所以它的排版与操作台完全不同 —— 得单独渲一遍
+  ok('Projector · 未连上', renderToString(h(Projector, { code: 'ABC123' })));
+
+  // 冻结遮罩：M5 验收第 5 条要它在一秒内出现在 30 块屏幕上，那它先得渲得出来
+  ok(
+    'HostPanel · 冻结中',
+    renderToString(
+      h(HostPanel, {
+        hostToken: 'tok',
+        room: { ...roomInfo, frozen: true },
+        animation: DEFAULT_ANIMATION,
+        onAnimation: noop,
+      }),
+    ),
+  );
+} catch (err) {
+  console.error('  ✗ 渲染时抛异常：', err);
+  failed++;
+} finally {
+  await server.close();
+}
+
+if (failed > 0) {
+  console.error(`✗ 界面渲染冒烟未通过（${failed} 处）`);
+  process.exit(1);
+}
+console.log('✓ 界面渲染冒烟通过（每个组件首屏都能渲出来）');

@@ -1,0 +1,351 @@
+// server/protocol.ts —— ★线格式，两端共用
+//
+// 这个文件被**服务端和界面同时 import**，所以它受两边纪律的交集约束：
+//   · 不 import 任何 `node:` 模块（否则界面打不了包）
+//   · 不 import React（否则服务端跑不起来）
+//   · 只有类型和纯函数，没有状态
+// `ci.sh` 的纪律检查按这条扫它。
+//
+// ---------------------------------------------------------------------------
+// 推什么：**「不含流水的全量 + 流水的增量」**
+//
+// 07 §通信 定的是「推事件增量而非全量状态」，对照的数字是全量 51.5 KB × 30 = 1.5 MB。
+// 这里的做法是那句话的一个更强的版本，也是一处有意的偏离，说清楚：
+//
+//   一帧 = `head`（自己那份完整 Seat + 别队遮蔽视图 + 光标，**不含流水**）
+//        + `newEvents`（自己那份流水的**增量**）
+//
+// 为什么不做逐字段的状态补丁：M4 刚被这类做法咬过一口 —— `apply.ts` 逐字段重建
+// LedgerEvent，加 `subject` 时漏了一行，于是步函数正确地填了、日志里全是空的、
+// 编译期一声不吭。**逐字段同步是那种「看起来对、偶尔错」的做法**，
+// 而这里错一次的现象是「某队的产线在别人屏幕上凭空消失」，课堂上没法现场诊断。
+//
+// 状态里唯一**无上界**增长的是流水（六年几千条），其余部分是有界的、几 KB 的。
+// 所以只对流水做增量就已经拿到了几乎全部的收益，同时保住「整块替换、不可能漏字段」。
+// 实测数字写在 `server/test/e2e.test.ts` 里，是**量出来的**不是估的。
+
+import type { ClientView } from '../engine/redact.ts';
+import type { Action, LedgerEvent, Order, ProductId, MarketId, RuleViolation } from '../engine/types.ts';
+import type { AdSpend } from '../engine/types.ts';
+
+/** 协议版本。客户端与服务端不一致时直接拒绝，而不是让它半坏着跑 */
+export const PROTOCOL_VERSION = 1;
+
+// ============================================================================
+// 房间与席位
+// ============================================================================
+
+export type RoomPhase = 'lobby' | 'playing' | 'draft' | 'finished';
+
+/** 一个控制者的来源。D14 三层模型的第二层 */
+export type ControllerKind = 'human' | 'bot';
+
+export type SeatSummary = {
+  readonly seatId: string;
+  readonly name: string;
+  readonly controller: ControllerKind;
+  readonly online: boolean;
+  /** 本组是否已提交（组屏障用） */
+  readonly ready: boolean;
+  readonly bankrupt: boolean;
+};
+
+/** 当前该操作哪一组。步区间给客户端用来只渲染本组的步 */
+export type GroupInfo = {
+  readonly key: string;
+  readonly title: string;
+  readonly firstStep: number;
+  readonly lastStep: number;
+  readonly phase: 'yearStart' | 'quarter' | 'yearEnd';
+};
+
+/**
+ * 全班可见的房间状态。每帧都带 —— 它只有几百字节，
+ * 而「谁在线 / 冻没冻 / 谁还没交」是课堂上老师每三十秒要看一眼的东西。
+ */
+export type RoomInfo = {
+  readonly code: string;
+  readonly roomPhase: RoomPhase;
+  readonly frozen: boolean;
+  readonly year: number;
+  readonly quarter: number;
+  readonly totalYears: number;
+  readonly seats: readonly SeatSummary[];
+  readonly group: GroupInfo | null;
+  /** 本组剩余毫秒；null = 不限时。**剩余毫秒不是时间戳**，见 clock.ts */
+  readonly groupRemainingMs: number | null;
+  /** 待审批的进场申请数（只有讲师端会用到，学生端看着也无害） */
+  readonly pendingJoins: number;
+};
+
+// ============================================================================
+// 订货会（已遮蔽）
+// ============================================================================
+
+export type DraftRoundName = 'trial' | 'formal';
+
+/**
+ * 订货会视图。**每个客户端一份，出厂前已经过遮蔽**：
+ * `ranking[].adFen` 只有自己那一行有数字，别队一律 `null`。
+ *
+ * D5 的密封在联机下才是真的密封 —— M3 单机那道幕布只挡眼睛不挡数据（R-23），
+ * 这里挡的是数据本身：别队的金额从来没有离开过服务端进程。
+ */
+export type DraftView = {
+  readonly round: DraftRoundName;
+  readonly year: number;
+  readonly cellIndex: number;
+  readonly cellCount: number;
+  readonly cell: { readonly market: MarketId; readonly product: ProductId; readonly unitPriceFen: number } | null;
+  readonly ranking: readonly { readonly seatId: string; readonly rank: number; readonly adFen: number | null }[];
+  readonly remaining: readonly Order[];
+  /** 轮到谁。null = 本场已结束 */
+  readonly turnSeatId: string | null;
+  /** 这一次挑单还剩多少毫秒。超时**自动 pass 且本轮不再轮到该队**（07 §R4） */
+  readonly turnRemainingMs: number | null;
+  readonly myAwards: readonly Order[];
+  /** 试探轮反馈：每格几家在抢、剩几张。**不含任何金额** */
+  readonly heat: readonly { readonly market: MarketId; readonly product: ProductId; readonly contenders: number; readonly unsold: number }[];
+  /** 我这一轮的广告费投放还没交 */
+  readonly needAds: boolean;
+  readonly finished: boolean;
+};
+
+// ============================================================================
+// 帧
+// ============================================================================
+
+/** 不含流水的那一半。整块替换，所以不可能漏字段 */
+export type ClientHead = Omit<ClientView, 'log'>;
+
+export type WireRejection = {
+  readonly label: string;
+  readonly seatId: string;
+  readonly reason: RuleViolation;
+};
+
+export type Frame = {
+  /** 单调递增。EventSource 的 Last-Event-ID 补齐靠它 */
+  readonly id: number;
+  readonly room: RoomInfo;
+  /** null = 本帧只有房间信息变了（如某队上线），状态一个字节没动 */
+  readonly head: ClientHead | null;
+  /** 自己那份流水的增量 */
+  readonly newEvents: readonly LedgerEvent[];
+  /** true = `newEvents` 是全量，客户端应当先清空。首次连接与「断得太久补不齐」时为 true */
+  readonly resetLog: boolean;
+  readonly draft: DraftView | null;
+  readonly rejections: readonly WireRejection[];
+};
+
+// ============================================================================
+// 客户端 → 服务端
+// ============================================================================
+
+/** 排队里的一条。`label` 是给玩家看的人话，引擎不关心，但回执要按它报错 */
+export type WireQueued = {
+  readonly id: number;
+  readonly label: string;
+  readonly action: Action;
+};
+
+export type JoinRequest = {
+  readonly protocol: number;
+  readonly roomCode: string;
+  readonly name: string;
+  /** 想坐哪个席位；不给就由讲师指派 */
+  readonly seatId?: string;
+};
+
+export type JoinResponse =
+  | { readonly ok: true; readonly seatToken: string; readonly seatId: string; readonly hostToken?: string }
+  | { readonly ok: false; readonly code: JoinErrorCode; readonly waitId?: string };
+
+/** 进场失败的原因。**给的是代码不是句子** —— 句子由界面的文案表出（D8） */
+export type JoinErrorCode =
+  | 'BAD_PROTOCOL'
+  | 'NO_SUCH_ROOM'
+  | 'SEAT_TAKEN'
+  | 'ROOM_FULL'
+  | 'AWAITING_APPROVAL'
+  | 'REJECTED';
+
+export type SubmitRequest = {
+  readonly seatToken: string;
+  /** 提交的是哪一组。与服务端当前组不一致 → 整批拒绝，不猜 */
+  readonly groupKey: string;
+  readonly queue: readonly WireQueued[];
+};
+
+export type SubmitResponse =
+  | { readonly ok: true; readonly staged: number }
+  | { readonly ok: false; readonly code: SubmitErrorCode };
+
+export type SubmitErrorCode = 'BAD_TOKEN' | 'FROZEN' | 'WRONG_GROUP' | 'NOT_PLAYING' | 'ROLE_DENIED' | 'ALREADY_READY';
+
+export type DraftAdsRequest = {
+  readonly seatToken: string;
+  readonly round: DraftRoundName;
+  readonly ads: readonly AdSpend[];
+};
+
+export type DraftPickRequest = {
+  readonly seatToken: string;
+  /** null = 本格放弃 */
+  readonly orderId: number | null;
+};
+
+/** 讲师控台的全部操作。一个联合类型，服务端一个 switch 打完 */
+export type HostCommand =
+  | { readonly kind: 'start' }
+  | { readonly kind: 'freeze' }
+  | { readonly kind: 'thaw' }
+  | { readonly kind: 'forceGroup' }
+  | { readonly kind: 'approveJoin'; readonly waitId: string; readonly seatId: string }
+  | { readonly kind: 'rejectJoin'; readonly waitId: string }
+  | { readonly kind: 'assignSeat'; readonly seatId: string; readonly controller: ControllerKind }
+  | { readonly kind: 'setDisclosure'; readonly disclosure: 'ownOnly' | 'ranksOnly' | 'full' }
+  | { readonly kind: 'setReportMode'; readonly reportMode: 'auto' | 'keyFields' | 'manual' }
+  | { readonly kind: 'setRoleAcl'; readonly enabled: boolean }
+  | { readonly kind: 'adjust'; readonly seatId: string; readonly amountW: number; readonly note: string }
+  | { readonly kind: 'draftAutoFinish' }
+  | { readonly kind: 'draftSkipTurn' }
+  /** 存档下课。**只有年末结账后才行**（07 §R4） */
+  | { readonly kind: 'archive' }
+  | { readonly kind: 'closeRoom' };
+
+export type HostRequest = {
+  readonly hostToken: string;
+  /** 哪个房间。不给就用唯一的那个（单房间时的省事写法） */
+  readonly room?: string;
+  readonly command: HostCommand;
+};
+
+export type HostResponse = { readonly ok: boolean; readonly code?: string };
+
+// ============================================================================
+// 讲师登录与建房（M6 / 07 §C.4）
+// ============================================================================
+
+export type LoginRequest = { readonly password: string };
+export type LoginResponse = { readonly ok: boolean; readonly token?: string };
+
+export type CreateRoomRequest = {
+  readonly teams: number;
+  readonly seed: string;
+  readonly seatNames?: readonly string[];
+  readonly reportMode?: 'auto' | 'keyFields' | 'manual';
+  readonly disclosure?: 'ownOnly' | 'ranksOnly' | 'full';
+  /** 每次挑单的硬倒计时（秒）。0 = 不限时 */
+  readonly turnSeconds?: number;
+  /** 每组作答时限（秒）。0 = 不限时（默认：讲师自己掌握节奏） */
+  readonly groupSeconds?: number;
+  readonly requireJoinApproval?: boolean;
+  /** 从存档复活：给一个已有的房间码 */
+  readonly resumeCode?: string;
+  /**
+   * 预置存档开局：直接从第 N 年开打（M6 验收第 2 条）。
+   * 前面的年份由 RuleBot 无头快进生成 —— D10 已论证六年是结构不是参数，
+   * 所以「跳过前 N 年」用预置存档，**不是缩短年限**（07 §R4）。
+   */
+  readonly startYear?: number;
+};
+
+export type CreateRoomResponse = { readonly ok: boolean; readonly code?: string; readonly reason?: string };
+
+export type RoomListEntry = {
+  readonly code: string;
+  readonly year: number;
+  readonly quarter: number;
+  readonly seats: number;
+  readonly online: number;
+  readonly frozen: boolean;
+  /** 能不能存档下课 —— 只有年末结账后才行 */
+  readonly canArchive: boolean;
+  readonly progress: number;
+};
+
+// ============================================================================
+// 投影屏（07 §C.6：两个视图，不是一个）
+// ============================================================================
+
+/**
+ * 投影到幕布上的那一份。
+ *
+ * 07 §C.6 把它单列成一个**独立 URL**，理由很实在：操作台上有上帝模式按钮和各队隐私数据，
+ * 投出去等于把它们present给全班。所以这一份是**只读、大字、无控件**，
+ * 而且**只含全班本来就该看见的信息**：
+ *
+ *   · 房间码与网址（学生照着敲）
+ *   · 各队进度与在线状态（谁还没交）
+ *   · 当前阶段与倒计时
+ *   · 订货会热度（几家在抢、剩几张）—— **不含任何金额**，密封的是金额不是热度
+ *
+ * 各队的现金/权益只在讲师把 `disclosure` 打到 `full`（讲评档）时才出现。
+ */
+export type ProjectorView = {
+  readonly code: string;
+  readonly year: number;
+  readonly quarter: number;
+  readonly totalYears: number;
+  readonly phaseLabel: string;
+  readonly frozen: boolean;
+  readonly groupTitle: string | null;
+  readonly groupRemainingMs: number | null;
+  readonly seats: readonly {
+    readonly name: string;
+    readonly online: boolean;
+    readonly ready: boolean;
+    readonly bankrupt: boolean;
+    readonly controller: ControllerKind;
+    /** 只在讲评档（disclosure === 'full'）有值 */
+    readonly equityFen: number | null;
+  }[];
+  readonly draft: {
+    readonly round: DraftRoundName;
+    readonly cellIndex: number;
+    readonly cellCount: number;
+    readonly turnName: string | null;
+    readonly turnRemainingMs: number | null;
+    readonly heat: readonly { readonly market: MarketId; readonly product: ProductId; readonly contenders: number; readonly unsold: number }[];
+  } | null;
+};
+
+export type HealthView = {
+  readonly ok: true;
+  readonly version: number;
+  /** 进程起来多久了（毫秒） */
+  readonly uptimeMs: number;
+  readonly rooms: number;
+  readonly connections: number;
+};
+
+// ============================================================================
+// SSE 编帧
+// ============================================================================
+
+/**
+ * 把一帧编成 `text/event-stream` 的一段。
+ *
+ * `id:` 那一行是**整条重连协议的全部实现** —— 浏览器内建的 EventSource 会把最后
+ * 见过的 id 记住，断线自动重连时放进 `Last-Event-ID` 请求头。07 §通信 选 SSE 而不是
+ * WebSocket 的决定性理由就是这个：手写 WS 重连/心跳/seq 缺口检测那 150 行，
+ * 恰好是课堂上最难复现、最难调试的部分。
+ *
+ * ⚠️ 数据里绝不能出现裸换行 —— SSE 用空行分帧。JSON.stringify 会把换行转义成 `\n`
+ *    两个字符，所以这里天然安全；但**别改成直接拼字符串**。
+ */
+export function encodeFrame(frame: Frame): string {
+  return `id: ${frame.id}\ndata: ${JSON.stringify(frame)}\n\n`;
+}
+
+/** 心跳。课堂上代理/防火墙掐空闲连接是常事，一行注释就能保活 */
+export function encodeHeartbeat(): string {
+  return `: ping\n\n`;
+}
+
+export function parseLastEventId(header: string | undefined | null): number {
+  if (header === undefined || header === null) return 0;
+  const n = Number(header);
+  return Number.isSafeInteger(n) && n >= 0 ? n : 0;
+}

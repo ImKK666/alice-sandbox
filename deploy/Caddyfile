@@ -1,0 +1,30 @@
+# deploy/Caddyfile —— HTTPS 反代（07 §C.5）
+#
+# 选 Caddy 不选 nginx+certbot 的理由只有一条：**自动申请与续期证书，一行配置**。
+# 证书过期是那种「三个月后某天早上突然全班进不来」的故障，
+# 而定时任务坏掉是不会有人发现的 —— 除非它已经坏了。
+#
+# 装法：把域名换掉，然后 `sudo caddy reload --config /etc/caddy/Caddyfile`
+
+sandbox.example.com {
+	encode gzip
+
+	# ⚠️ SSE 必须关缓冲。默认缓冲会把「讲师点了冻结」变成「过半分钟才黑屏」，
+	#    而这个故障的现象是「有时候慢有时候不慢」，本机永远复现不出来。
+	#    服务端已经发了 X-Accel-Buffering: no（那是给 nginx 看的），
+	#    Caddy 这边用 flush_interval -1 表示「拿到就转发，不攒」。
+	handle /api/stream* {
+		reverse_proxy 127.0.0.1:8080 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	log {
+		output file /var/log/caddy/sandbox.log
+		format console
+	}
+}

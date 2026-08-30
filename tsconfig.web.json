@@ -1,0 +1,39 @@
+{
+  "//": [
+    "界面层的类型检查。与引擎层的 tsconfig.json 分开，两条纪律靠配置本身守住：",
+    "",
+    "  · \"types\": []  —— 界面层**拿不到 @types/node**，所以 import 'node:fs' 是编译期错误，",
+    "                    不是运行期才炸。这就是 M3 验收第 6 条前半句的免费保险。",
+    "  · 引擎的 tsconfig.json 里 lib 只有 es2023 **没有 dom** —— 引擎碰 document 同样编译期红。",
+    "",
+    "include 只写 web/，引擎文件由 import 顺着拉进来 —— 于是 engine/cli.ts（唯一允许 node: 的",
+    "文件）不会被卷进这份检查里。"
+  ],
+  "compilerOptions": {
+    "target": "es2023",
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "types": [],
+
+    "strict": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "skipLibCheck": true
+  },
+  "include": ["web/**/*.ts", "web/**/*.tsx"],
+  "exclude": ["web/test/**"]
+}

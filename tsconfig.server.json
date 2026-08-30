@@ -1,0 +1,39 @@
+{
+  "//": [
+    "服务端的类型检查。与引擎、界面各自分开，三条纪律靠配置本身守住：",
+    "",
+    "  · lib 里**没有 dom** —— 服务端碰 document / window 是编译期错误，",
+    "    与引擎那份对称。服务端跑在 Node 上，不该有任何浏览器 API 的影子。",
+    "  · types 里有 node —— 它就是一个 Node 进程，允许 node: 前缀模块。",
+    "  · include 只写 server/，引擎文件由 import 顺着拉进来。",
+    "",
+    "server/protocol.ts 被界面也 import，所以它另外还受 tsconfig.web.json 那份",
+    "\"types\": [] 的约束 —— 在里面写一个 node: import，界面那份 tsc 当场红。",
+    "tools/check-web-discipline.mjs 把这句话直接说出来，不只靠这个间接效果。"
+  ],
+  "compilerOptions": {
+    "target": "es2023",
+    "lib": ["es2023"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "types": ["node"],
+
+    "strict": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "skipLibCheck": true
+  },
+  "include": ["server/**/*.ts"]
+}

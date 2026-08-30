@@ -1,0 +1,628 @@
+// server/hub.ts —— HTTP 路由 + 多房间调度（服务端**唯一**带 I/O 的一层）
+//
+// `room.ts` 是纯的、`rooms.ts` 管一个房间的运行时，这里只做三件事：
+// 认路由、查权限、把请求转给对应的房间。
+//
+// ---------------------------------------------------------------------------
+// 三层门槛（07 §C.4）
+//
+//   | 层       | 门槛                                     | 为什么 |
+//   |----------|------------------------------------------|--------|
+//   | 讲师控台 | 密码（环境变量注入）+ 长效 cookie          | 公网上任何人都能打开域名 |
+//   | 学生端   | 房间码 + 房间生命周期（课后即失效）         | 学生要能直接进，不能有注册 |
+//   | 站点整体 | **不加门槛**                              | 加了反而增加课前障碍 |
+//
+// 建房是**讲师专属**的：不然任何人都能开局把服务器塞满，
+// 而且学生可以在课后自己开局把订单池摸透 —— 订单池是按 seed 派生的，
+// 摸透一次就等于知道了下节课每一格有几张什么单。
+
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import { positionIndex, STEPS_PER_YEAR } from '../engine/flow.ts';
+import { ownersEquity } from '../engine/ledger.ts';
+import { RULES } from '../engine/rules.ts';
+import type { Rules } from '../engine/rules.ts';
+import { DEV_SESSION, withOverrides, type Session } from '../engine/session.ts';
+import { createAuth, clearCookie, readCookie, sessionCookie, type Auth } from './auth.ts';
+import { systemClock, type Clock } from './clock.ts';
+import { newToken, normalizeRoomCode } from './ids.ts';
+import { openSse, pathOf, query, readJson, sendJson, sendText, serveStatic } from './http.ts';
+import { encodeFrame, parseLastEventId, PROTOCOL_VERSION } from './protocol.ts';
+import type {
+  CreateRoomRequest,
+  CreateRoomResponse,
+  Frame,
+  HealthView,
+  HostRequest,
+  JoinRequest,
+  JoinResponse,
+  LoginRequest,
+  LoginResponse,
+  ProjectorView,
+  SubmitRequest,
+} from './protocol.ts';
+import {
+  approveJoin,
+  draftAutoFinish,
+  draftPick,
+  findSeatByToken,
+  forceGroup,
+  instructorAdjust,
+  join,
+  markSeen,
+  rejectJoin,
+  roomInfo,
+  setController,
+  stageGroup,
+  standings,
+  startPlaying,
+  submitAds,
+  type Room,
+} from './room.ts';
+import { createRegistry, type Registry, type RoomRuntime } from './rooms.ts';
+import { preseed } from './preseed.ts';
+
+export type Hub = {
+  /** 第一个（通常也是唯一的）房间。单房间用法的省事入口 */
+  room(): Room;
+  clock(): Clock;
+  pump(): void;
+  broadcast(): void;
+  close(): Promise<void>;
+  url(): string;
+  hostToken(): string;
+  code(): string;
+  logPath(): string | null;
+  registry(): Registry;
+  auth(): Auth;
+};
+
+export type ServeOptions = {
+  readonly port?: number;
+  readonly host?: string;
+  readonly staticRoot?: string | null;
+  readonly rules?: Rules;
+  readonly session?: Partial<Session>;
+  /** 给了就开一个房间（M5 的用法）；不给就只有讲师能建房 */
+  readonly seatNames?: readonly string[];
+  readonly code?: string;
+  readonly hostToken?: string;
+  readonly hostPassword?: string;
+  readonly groupTimeoutMs?: number;
+  readonly turnTimeoutMs?: number;
+  readonly requireJoinApproval?: boolean;
+  readonly roleAclEnabled?: boolean;
+  readonly dataDir?: string | null;
+  readonly resume?: boolean;
+  readonly offlineGraceMs?: number;
+  /** 心跳间隔。给 0 就不起定时器 —— 测试里手动 pump() */
+  readonly tickMs?: number;
+  readonly clock?: Clock;
+  /** 空房间多久回收。默认 6 小时 */
+  readonly roomIdleMs?: number;
+  /** cookie 要不要 Secure。生产走 HTTPS 应当为 true */
+  readonly secureCookies?: boolean;
+};
+
+const DEFAULT_SEATS = ['第一队', '第二队', '第三队', '第四队', '第五队', '第六队'];
+
+export async function serve(opts: ServeOptions = {}): Promise<Hub> {
+  const clock = opts.clock ?? systemClock();
+  const rules = opts.rules ?? RULES;
+  const auth = createAuth(opts.hostPassword);
+  const registry = createRegistry();
+  const startedWall = clock.wall();
+
+  // M5 那条兼容路径：`hostToken` 直接当一个已登录的会话用，测试与 `--open` 靠它
+  const bootToken = opts.hostToken ?? newToken();
+  const bootSessions = new Set<string>([bootToken]);
+
+  const baseSession = (over?: Partial<Session>): Session =>
+    // 课堂默认**信息不公开**。DEV_SESSION 是开发者配置（全公开），
+    // 直接拿它当课堂配置，别队的现金权益就全裸着 —— D5 的密封当场失效
+    withOverrides(DEV_SESSION, { disclosure: 'ranksOnly', devChecks: false, ...opts.session, ...over });
+
+  const runtimeOf = (names: readonly string[], over: Partial<ServeOptions> & { session?: Partial<Session>; owner?: string } = {}): RoomRuntime =>
+    registry.create({
+      rules,
+      session: baseSession({ teamCount: names.length, ...over.session }),
+      seatNames: names,
+      clock: over.clock ?? clock,
+      ...(over.code === undefined ? (opts.code === undefined ? {} : { code: opts.code }) : { code: over.code }),
+      ...(over.groupTimeoutMs === undefined
+        ? opts.groupTimeoutMs === undefined
+          ? {}
+          : { groupTimeoutMs: opts.groupTimeoutMs }
+        : { groupTimeoutMs: over.groupTimeoutMs }),
+      ...(over.turnTimeoutMs === undefined
+        ? opts.turnTimeoutMs === undefined
+          ? {}
+          : { turnTimeoutMs: opts.turnTimeoutMs }
+        : { turnTimeoutMs: over.turnTimeoutMs }),
+      ...(over.requireJoinApproval === undefined
+        ? opts.requireJoinApproval === undefined
+          ? {}
+          : { requireJoinApproval: opts.requireJoinApproval }
+        : { requireJoinApproval: over.requireJoinApproval }),
+      ...(opts.roleAclEnabled === undefined ? {} : { roleAclEnabled: opts.roleAclEnabled }),
+      ...(opts.dataDir === undefined ? {} : { dataDir: opts.dataDir }),
+      ...(over.resume === undefined ? (opts.resume === undefined ? {} : { resume: opts.resume }) : { resume: over.resume }),
+      ...(opts.offlineGraceMs === undefined ? {} : { offlineGraceMs: opts.offlineGraceMs }),
+      ...(over.owner === undefined ? {} : { owner: over.owner }),
+    });
+
+  // M5 的用法：启动即开一个房间
+  const boot: RoomRuntime | null = opts.seatNames === undefined && opts.code === undefined && opts.resume !== true
+    ? null
+    : runtimeOf(opts.seatNames ?? DEFAULT_SEATS.slice(0, (opts.session?.teamCount ?? DEFAULT_SEATS.length)));
+
+  const first = (): RoomRuntime => {
+    const all = registry.all();
+    const one = all[0];
+    if (one === undefined) throw new Error('还没有任何房间');
+    return one;
+  };
+
+  // ------------------------------------------------------------------ 鉴权
+  const hostSession = (req: IncomingMessage, body?: { hostToken?: string }): string | null => {
+    const fromCookie = readCookie(req.headers.cookie);
+    const fromBody = body?.hostToken ?? '';
+    const fromQuery = query(req).get('hostToken') ?? '';
+    for (const t of [fromBody, fromCookie, fromQuery]) {
+      if (t === '') continue;
+      if (bootSessions.has(t) || auth.valid(t, clock.wall())) return t;
+    }
+    return null;
+  };
+
+  const roomFor = (req: IncomingMessage, body?: { room?: string }): RoomRuntime | null => {
+    const code = body?.room ?? query(req).get('code') ?? '';
+    if (code !== '') return registry.byCode(code);
+    return registry.all()[0] ?? null;
+  };
+
+  // ------------------------------------------------------------------ 路由
+  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const path = pathOf(req);
+
+    if (path === '/health') return void handleHealth(res);
+    if (path === '/api/host/login' && req.method === 'POST') return void handleLogin(req, res);
+    if (path === '/api/host/logout' && req.method === 'POST') {
+      const t = hostSession(req);
+      if (t !== null) auth.revoke(t);
+      res.setHeader('set-cookie', clearCookie());
+      return sendJson(res, 200, { ok: true });
+    }
+    if (path === '/api/host/rooms' && req.method === 'POST') return void handleCreateRoom(req, res);
+    if (path === '/api/host/rooms' && req.method === 'GET') {
+      if (hostSession(req) === null) return sendJson(res, 403, { ok: false });
+      return sendJson(res, 200, { ok: true, rooms: registry.list() });
+    }
+    if (path === '/api/host/diagnostics' && req.method === 'GET') return void handleDiagnostics(req, res);
+    if (path === '/api/projector' && req.method === 'GET') return void handleProjector(req, res);
+
+    if (path === '/api/join' && req.method === 'POST') return void handleJoin(req, res);
+    if (path === '/api/stream' && req.method === 'GET') return void handleStream(req, res);
+    if (path === '/api/submit' && req.method === 'POST') return void handleSubmit(req, res);
+    if (path === '/api/draft/ads' && req.method === 'POST') return void handleAds(req, res);
+    if (path === '/api/draft/pick' && req.method === 'POST') return void handlePick(req, res);
+    if (path === '/api/host' && req.method === 'POST') return void handleHost(req, res);
+    if (path === '/api/standings.csv' && req.method === 'GET') return void handleExport(req, res);
+    if (path === '/api/room' && req.method === 'GET') {
+      const rt = roomFor(req);
+      if (rt === null) return sendJson(res, 404, { protocol: PROTOCOL_VERSION, room: null });
+      return sendJson(res, 200, { protocol: PROTOCOL_VERSION, room: roomInfo(rt.room(), rt.clock) });
+    }
+
+    const root = opts.staticRoot;
+    if (root !== null && root !== undefined) {
+      if (serveStatic(root, path === '/' ? '/index.html' : path, res)) return;
+      if (serveStatic(root, '/index.html', res)) return; // 单页应用：未知路径回首页
+    }
+    sendText(res, 404, 'not found');
+  };
+
+  /** C.5：一个 `/health` 端点，外部 uptime 监控指着它。零运维 */
+  const handleHealth = (res: ServerResponse): void => {
+    const body: HealthView = {
+      ok: true,
+      version: PROTOCOL_VERSION,
+      uptimeMs: clock.wall() - startedWall,
+      rooms: registry.size(),
+      connections: registry.all().reduce((n, rt) => n + rt.connCount(), 0),
+    };
+    sendJson(res, 200, body);
+  };
+
+  const handleLogin = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const body = await readJson<LoginRequest>(req);
+    if (body === null || !auth.check(body.password)) {
+      // 不区分「没这个用户」和「密码错」—— 这里本来也只有一个身份
+      return sendJson(res, 401, { ok: false } satisfies LoginResponse);
+    }
+    const token = auth.issue(clock.wall());
+    res.setHeader('set-cookie', sessionCookie(token, opts.secureCookies === true));
+    sendJson(res, 200, { ok: true, token } satisfies LoginResponse);
+  };
+
+  const handleCreateRoom = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const body = await readJson<CreateRoomRequest & { hostToken?: string }>(req);
+    const session = hostSession(req, body ?? undefined);
+    if (session === null) return sendJson(res, 403, { ok: false, reason: 'FORBIDDEN' } satisfies CreateRoomResponse);
+    if (body === null) return sendJson(res, 400, { ok: false, reason: 'BAD_BODY' } satisfies CreateRoomResponse);
+
+    const teams = Math.max(1, Math.min(6, Math.trunc(body.teams)));
+    const names = body.seatNames ?? DEFAULT_SEATS.slice(0, teams);
+
+    // 房间码复活：给了 resumeCode 就从那份存档接着打
+    if (body.resumeCode !== undefined && body.resumeCode !== '') {
+      const code = normalizeRoomCode(body.resumeCode);
+      const existing = registry.byCode(code);
+      if (existing !== null) return sendJson(res, 200, { ok: true, code: existing.code } satisfies CreateRoomResponse);
+      const rt = runtimeOf(names, {
+        code,
+        resume: true,
+        owner: session,
+        session: { seed: body.seed, teamCount: teams },
+      });
+      rt.pump(true);
+      return sendJson(res, 200, { ok: true, code: rt.code } satisfies CreateRoomResponse);
+    }
+
+    const rt = runtimeOf(names, {
+      owner: session,
+      session: {
+        seed: body.seed,
+        teamCount: teams,
+        ...(body.reportMode === undefined ? {} : { reportMode: body.reportMode }),
+        ...(body.disclosure === undefined ? {} : { disclosure: body.disclosure }),
+      },
+      ...(body.turnSeconds === undefined ? {} : { turnTimeoutMs: body.turnSeconds * 1000 }),
+      ...(body.groupSeconds === undefined ? {} : { groupTimeoutMs: body.groupSeconds * 1000 }),
+      ...(body.requireJoinApproval === undefined ? {} : { requireJoinApproval: body.requireJoinApproval }),
+    });
+
+    // 预置存档开局（M6 验收第 2 条）：前 N−1 年由 RuleBot 无头快进生成
+    const startYear = body.startYear ?? 1;
+    if (startYear > 1) {
+      const seeded = preseed(rt.room(), startYear, rules);
+      if (seeded === null) return sendJson(res, 400, { ok: false, reason: 'PRESEED_FAILED' } satisfies CreateRoomResponse);
+      rt.patch(seeded);
+    }
+    rt.pump(true);
+    sendJson(res, 200, { ok: true, code: rt.code } satisfies CreateRoomResponse);
+  };
+
+  const handleDiagnostics = (req: IncomingMessage, res: ServerResponse): void => {
+    if (hostSession(req) === null) return sendJson(res, 403, { ok: false });
+    const rt = roomFor(req);
+    if (rt === null) return sendJson(res, 404, { ok: false });
+    // C.5：讲师控台上一个「导出诊断包」按钮，Alice 老师一键下载发给你
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-disposition': `attachment; filename="diagnostics-${rt.code}.json"`,
+    });
+    res.end(JSON.stringify({ server: { uptimeMs: clock.wall() - startedWall, rooms: registry.size() }, room: rt.diagnostics() }, null, 2));
+  };
+
+  /**
+   * 投影屏（07 §C.6）。
+   *
+   * **只读、大字、无控件，只含全班本来就该看见的信息。**
+   * 不需要讲师令牌 —— 它就投在幕布上，全班都在看；但也因此**一个金额都不能有**，
+   * 除非讲师把公开度打到讲评档。
+   */
+  const handleProjector = (req: IncomingMessage, res: ServerResponse): void => {
+    const rt = roomFor(req);
+    if (rt === null) return sendJson(res, 404, { ok: false });
+    const room = rt.room();
+    const info = roomInfo(room, rt.clock);
+    const d = room.draft;
+    const full = room.session.disclosure === 'full';
+    const view: ProjectorView = {
+      code: rt.code,
+      year: room.state.year,
+      quarter: room.state.quarter,
+      totalYears: room.rules.global.years,
+      phaseLabel: room.state.phase,
+      frozen: rt.clock.frozen(),
+      groupTitle: info.group?.title ?? null,
+      groupRemainingMs: info.groupRemainingMs,
+      seats: room.seats.map((s) => {
+        const seat = room.state.seats.find((x) => x.id === s.seatId);
+        return {
+          name: s.name,
+          online: s.online,
+          ready: s.ready,
+          bankrupt: seat?.bankrupt ?? false,
+          controller: s.controller,
+          equityFen: full && seat !== undefined ? ownersEquity(seat) : null,
+        };
+      }),
+      draft:
+        room.roomPhase !== 'draft'
+          ? null
+          : {
+              round: room.draftRound,
+              cellIndex: d?.cellIndex ?? 0,
+              cellCount: d?.pool.cells.length ?? 0,
+              turnName:
+                d === null
+                  ? null
+                  : (room.seats.find((s) => s.seatId === d.queue[d.turn]?.seatId)?.name ?? null),
+              turnRemainingMs: info.groupRemainingMs === null ? null : null,
+              // 热度**不含任何金额** —— 密封的是金额不是热度
+              heat: room.trialHeat,
+            },
+    };
+    sendJson(res, 200, view);
+  };
+
+  const handleJoin = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const body = await readJson<JoinRequest>(req);
+    if (body === null || body.protocol !== PROTOCOL_VERSION) {
+      return sendJson(res, 400, { ok: false, code: 'BAD_PROTOCOL' } satisfies JoinResponse);
+    }
+    const rt = registry.byCode(body.roomCode);
+    if (rt === null || rt.closed()) return sendJson(res, 404, { ok: false, code: 'NO_SUCH_ROOM' } satisfies JoinResponse);
+
+    const outcome = join(
+      rt.room(),
+      { name: body.name, ...(body.seatId === undefined ? {} : { seatId: body.seatId }) },
+      rt.clock,
+      newToken,
+    );
+    rt.patch(outcome.room);
+    if (!outcome.ok) {
+      rt.broadcast();
+      return sendJson(res, outcome.code === 'AWAITING_APPROVAL' ? 202 : 409, {
+        ok: false,
+        code: outcome.code,
+        ...(outcome.waitId === undefined ? {} : { waitId: outcome.waitId }),
+      } satisfies JoinResponse);
+    }
+    rt.patch(startPlaying(rt.room(), rt.clock, rt.timings));
+    rt.broadcast();
+    sendJson(res, 200, { ok: true, seatToken: outcome.seat.token, seatId: outcome.seat.seatId } satisfies JoinResponse);
+  };
+
+  /** 增量端点。SSE 与 `?poll=1` 降级**共用同一段计算**（07 §通信） */
+  const handleStream = (req: IncomingMessage, res: ServerResponse): void => {
+    const q = query(req);
+    const token = q.get('token') ?? '';
+    const found = registry.bySeatToken(token);
+    if (found === null) return sendText(res, 401, 'bad token');
+    const rt = found.runtime;
+    const seat = findSeatByToken(rt.room(), token);
+    if (seat === null) return sendText(res, 401, 'bad token');
+
+    const lastId = parseLastEventId(
+      (req.headers['last-event-id'] as string | undefined) ?? q.get('lastId') ?? undefined,
+    );
+    const missed = rt.frames(seat.seatId).since(lastId);
+
+    // 三条路，结果都是「客户端拿到当下这一份」，只差几 KB（见 stream.ts）
+    const needFull = missed === null || lastId === 0;
+    const framesFor = (): readonly Frame[] =>
+      needFull
+        ? [rt.frame(seat.seatId, true)]
+        : missed.length > 0
+          ? missed
+          : [rt.frame(seat.seatId, false)];
+
+    rt.patch(markSeen(rt.room(), seat.seatId, rt.clock, true));
+
+    if (q.get('poll') === '1') return sendJson(res, 200, { frames: framesFor() });
+
+    openSse(res);
+    const conn = rt.attach(
+      seat.seatId,
+      (chunk) => res.write(chunk),
+      () => res.end(),
+    );
+    for (const f of framesFor()) {
+      conn.lastFrameId = f.id;
+      res.write(encodeFrame(f));
+    }
+
+    const drop = (): void => {
+      if (rt.detach(conn.id)) rt.patch(markSeen(rt.room(), conn.seatId, rt.clock, false));
+    };
+    req.on('close', drop);
+    res.on('close', drop);
+  };
+
+  const handleSubmit = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const body = await readJson<SubmitRequest>(req);
+    if (body === null) return sendJson(res, 400, { ok: false, code: 'BAD_TOKEN' });
+    const found = registry.bySeatToken(body.seatToken);
+    if (found === null) return sendJson(res, 401, { ok: false, code: 'BAD_TOKEN' });
+    const rt = found.runtime;
+
+    const outcome = stageGroup(rt.room(), body.seatToken, body.groupKey, body.queue, rt.clock);
+    rt.patch(outcome.room);
+    if (!outcome.ok) {
+      rt.broadcast();
+      return sendJson(res, outcome.code === 'FROZEN' ? 423 : 409, { ok: false, code: outcome.code });
+    }
+    rt.pump(true);
+    sendJson(res, 200, { ok: true, staged: outcome.staged });
+  };
+
+  const handleAds = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const body = await readJson<{ seatToken: string; round: 'trial' | 'formal'; ads: [] }>(req);
+    if (body === null) return sendJson(res, 400, { ok: false });
+    const found = registry.bySeatToken(body.seatToken);
+    if (found === null) return sendJson(res, 401, { ok: false });
+    const rt = found.runtime;
+    rt.patch(submitAds(rt.room(), body.seatToken, body.round, body.ads, rt.clock, rt.timings));
+    rt.pump(true);
+    sendJson(res, 200, { ok: true });
+  };
+
+  const handlePick = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const body = await readJson<{ seatToken: string; orderId: number | null }>(req);
+    if (body === null) return sendJson(res, 400, { ok: false });
+    const found = registry.bySeatToken(body.seatToken);
+    if (found === null) return sendJson(res, 401, { ok: false });
+    const rt = found.runtime;
+    rt.patch(draftPick(rt.room(), body.seatToken, body.orderId, rt.clock, rt.timings));
+    rt.pump(true);
+    sendJson(res, 200, { ok: true });
+  };
+
+  const handleHost = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const body = await readJson<HostRequest>(req);
+    if (body === null || hostSession(req, body) === null) {
+      return sendJson(res, 403, { ok: false, code: 'BAD_HOST_TOKEN' });
+    }
+    const rt = roomFor(req, body);
+    if (rt === null) return sendJson(res, 404, { ok: false, code: 'NO_SUCH_ROOM' });
+
+    const c = body.command;
+    switch (c.kind) {
+      case 'start':
+        rt.patch(startPlaying(rt.room(), rt.clock, rt.timings));
+        break;
+      case 'freeze':
+        // ★ 冻结 = **暂停时钟**，不是在每个倒计时里加一个 if。见 clock.ts
+        rt.clock.freeze();
+        break;
+      case 'thaw':
+        rt.clock.thaw();
+        break;
+      case 'forceGroup':
+        rt.patch(forceGroup(rt.room(), rt.clock, rt.timings));
+        break;
+      case 'approveJoin': {
+        const out = approveJoin(rt.room(), c.waitId, c.seatId, rt.clock, newToken);
+        rt.patch(out.room);
+        if (out.ok) rt.patch(startPlaying(rt.room(), rt.clock, rt.timings));
+        rt.broadcast();
+        return sendJson(res, 200, out.ok ? { ok: true, seatToken: out.seat.token, seatId: out.seat.seatId } : { ok: false });
+      }
+      case 'rejectJoin':
+        rt.patch(rejectJoin(rt.room(), c.waitId));
+        break;
+      case 'assignSeat':
+        rt.patch(setController(rt.room(), c.seatId, c.controller));
+        break;
+      case 'setDisclosure':
+        rt.patch({ ...rt.room(), session: { ...rt.room().session, disclosure: c.disclosure } });
+        break;
+      case 'setReportMode':
+        rt.patch({ ...rt.room(), session: { ...rt.room().session, reportMode: c.reportMode } });
+        break;
+      case 'setRoleAcl':
+        rt.patch({ ...rt.room(), roleAclEnabled: c.enabled });
+        break;
+      case 'adjust':
+        rt.patch(instructorAdjust(rt.room(), c.seatId, c.amountW, c.note));
+        break;
+      case 'draftAutoFinish':
+        rt.patch(draftAutoFinish(rt.room(), rt.clock, rt.timings));
+        break;
+      case 'draftSkipTurn': {
+        const d = rt.room().draft;
+        const turnSeat = d === null ? undefined : d.queue[d.turn]?.seatId;
+        const tok = rt.room().seats.find((s) => s.seatId === turnSeat)?.token ?? '';
+        rt.patch(draftPick(rt.room(), tok, null, rt.clock, rt.timings));
+        break;
+      }
+      case 'archive': {
+        // 存档下课。**只有年末结账后才行** —— 停在季度中途下节课接不回去（07 §R4）
+        const ok = rt.archive();
+        rt.broadcast();
+        return sendJson(res, ok ? 200 : 409, { ok, code: ok ? undefined : 'NOT_AT_YEAR_END' });
+      }
+      case 'closeRoom':
+        registry.close(rt.code);
+        return sendJson(res, 200, { ok: true });
+    }
+
+    // 冻结时 tick 什么都不做，但仍要广播一次 —— 全班要在一帧之内看到「讲师正在讲解」
+    if (rt.clock.frozen()) rt.broadcast();
+    else rt.pump(true);
+    sendJson(res, 200, { ok: true });
+  };
+
+  const handleExport = (req: IncomingMessage, res: ServerResponse): void => {
+    if (hostSession(req) === null) return sendText(res, 403, 'forbidden');
+    const rt = roomFor(req);
+    if (rt === null) return sendText(res, 404, 'no room');
+    const rows = standings(rt.room());
+    const head = 'seatId,name,equityW,cashW,bankrupt\n';
+    const body = rows
+      .map((r) => `${r.seatId},${csvCell(r.name)},${r.equityFen / 100},${r.cashFen / 100},${r.bankrupt ? 1 : 0}`)
+      .join('\n');
+    // ★ UTF-8 BOM：Excel 靠文件头识别编码，无 BOM 按本地 ANSI 读 ——
+    //   失败形态极阴险：WPS 打开正常、真 Excel 全乱码（07 §打印与导出、R13）
+    res.writeHead(200, {
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename="standings-${rt.code}.csv"`,
+    });
+    res.end(`﻿${head}${body}\n`);
+  };
+
+  // ------------------------------------------------------------------ 起服务
+  const server: Server = createServer((req, res) => {
+    void handle(req, res).catch(() => {
+      if (!res.headersSent) sendText(res, 500, 'error');
+      else res.end();
+    });
+  });
+
+  await new Promise<void>((done) => server.listen(opts.port ?? 0, opts.host ?? '0.0.0.0', done));
+  const addr = server.address() as AddressInfo;
+
+  const tickMs = opts.tickMs ?? 250;
+  const pumpAll = (): void => {
+    for (const rt of registry.all()) rt.pump();
+  };
+  const timer = tickMs > 0 ? setInterval(pumpAll, tickMs) : null;
+  const beat = tickMs > 0
+    ? setInterval(() => {
+        for (const rt of registry.all()) rt.broadcast();
+      }, 25_000)
+    : null;
+  // 空房间回收（C.4「防止被刷」）
+  const sweeper = tickMs > 0 ? setInterval(() => registry.sweep(opts.roomIdleMs ?? 6 * 60 * 60 * 1000), 60_000) : null;
+  timer?.unref();
+  beat?.unref();
+  sweeper?.unref();
+
+  return {
+    room: () => first().room(),
+    clock: () => (boot === null ? clock : boot.clock),
+    pump: () => pumpAll(),
+    broadcast: () => {
+      for (const rt of registry.all()) rt.broadcast();
+    },
+    url: () =>
+      `http://${addr.address === '::' || addr.address === '0.0.0.0' ? '127.0.0.1' : addr.address}:${addr.port}`,
+    hostToken: () => bootToken,
+    code: () => first().code,
+    logPath: () => first().logPath(),
+    registry: () => registry,
+    auth: () => auth,
+    async close(): Promise<void> {
+      if (timer !== null) clearInterval(timer);
+      if (beat !== null) clearInterval(beat);
+      if (sweeper !== null) clearInterval(sweeper);
+      for (const rt of registry.all()) rt.close();
+      await new Promise<void>((done) => server.close(() => done()));
+    },
+  };
+}
+
+function csvCell(text: string): string {
+  return /[",\r\n]/.test(text) ? `"${text.split('"').join('""')}"` : text;
+}
+
+/** 整局共 606 步 —— 投影屏的进度条按它算 */
+export function totalSteps(rules: Rules): number {
+  return STEPS_PER_YEAR * rules.global.years;
+}
+
+export { positionIndex };

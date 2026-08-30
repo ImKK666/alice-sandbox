@@ -1,0 +1,815 @@
+// ★ M5 七条验收标准的端到端检验
+//
+// 这里起的是**真的 HTTP 服务**，客户端走**真的 fetch + 真的 SSE 流**，
+// 第 4 条还真的 `kill -9` 一个子进程再把它拉起来。
+// 不 mock 传输层的理由很直接：M5 要防的故障全都长在传输层上 ——
+// 掉线、缺口、代理缓冲、半行 JSON。mock 掉它们，测的就只剩下自己写的 mock 对不对。
+//
+// 时钟是手动的（`manualClock`），所以「断 30 秒」「冻 10 分钟」都是一次函数调用。
+// 唯一真花时间的是第 4 条那个子进程。
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as pathJoin } from 'node:path';
+
+import { canonicalize } from '../../engine/snapshot.ts';
+import type { LedgerEvent } from '../../engine/types.ts';
+import { manualClock, type ManualClock } from '../clock.ts';
+import { serve, type Hub } from '../hub.ts';
+import type { Frame, HostCommand, JoinResponse } from '../protocol.ts';
+import { currentGroup } from '../room.ts';
+
+// ============================================================================
+// 一个最小的 SSE 客户端
+// ============================================================================
+
+type Client = {
+  readonly seatId: string;
+  readonly token: string;
+  /** 收到的帧，按序 */
+  readonly frames: Frame[];
+  /** 这条连接上收到的**原始字节数** —— 验收第 2 条量的就是它 */
+  bytes: number;
+  lastId: number;
+  /**
+   * 最后一次拿到的 `head`。
+   *
+   * ⚠️ 帧的 `head` 可以是 null（「只有房间信息变了」）—— 客户端必须**留着上一份**，
+   *    而不是跟着置空。真客户端 `web/net/store.ts` 也是这么做的；
+   *    这里的测试替身和它保持同一条语义，否则测的就不是真实行为。
+   */
+  head: Frame['head'];
+  /** 自己那份流水，靠增量攒起来 */
+  readonly log: LedgerEvent[];
+  stop(): void;
+  /** 等到至少收到 n 帧 */
+  wait(n: number, timeoutMs?: number): Promise<void>;
+};
+
+async function connect(url: string, seatId: string, token: string, fromId = 0): Promise<Client> {
+  const ac = new AbortController();
+  const frames: Frame[] = [];
+  const log: LedgerEvent[] = [];
+  const client: Client = {
+    seatId,
+    token,
+    frames,
+    bytes: 0,
+    lastId: fromId,
+    head: null,
+    log,
+    stop: () => ac.abort(),
+    async wait(n: number, timeoutMs = 2000): Promise<void> {
+      const until = Date.now() + timeoutMs;
+      while (frames.length < n) {
+        if (Date.now() > until) throw new Error(`${seatId} 等第 ${n} 帧超时，只收到 ${frames.length} 帧`);
+        await new Promise((r) => setTimeout(r, 5));
+      }
+    },
+  };
+
+  const headers: Record<string, string> = {};
+  if (fromId > 0) headers['last-event-id'] = String(fromId);
+  const res = await fetch(`${url}/api/stream?token=${token}`, { headers, signal: ac.signal });
+  assert.equal(res.status, 200, 'SSE 应当开得起来');
+
+  void (async () => {
+    const reader = res.body?.getReader();
+    if (reader === undefined) return;
+    const decoder = new TextDecoder();
+    let buf = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        client.bytes += value.byteLength;
+        buf += decoder.decode(value, { stream: true });
+        let cut = buf.indexOf('\n\n');
+        while (cut >= 0) {
+          const block = buf.slice(0, cut);
+          buf = buf.slice(cut + 2);
+          const data = block.split('\n').find((l) => l.startsWith('data: '));
+          if (data !== undefined) {
+            const frame = JSON.parse(data.slice(6)) as Frame;
+            frames.push(frame);
+            client.lastId = frame.id;
+            // 这就是客户端侧「不含流水的全量 + 流水的增量」的全部逻辑
+            if (frame.head !== null) client.head = frame.head;
+            if (frame.resetLog) log.length = 0;
+            log.push(...frame.newEvents);
+          }
+          cut = buf.indexOf('\n\n');
+        }
+      }
+    } catch {
+      // 连接被 abort —— 正是我们要测的那件事
+    }
+  })();
+
+  await client.wait(1);
+  return client;
+}
+
+async function post(url: string, path: string, body: unknown): Promise<Response> {
+  return fetch(`${url}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+async function host(hub: Hub, command: HostCommand): Promise<Response> {
+  return post(hub.url(), '/api/host', { hostToken: hub.hostToken(), command });
+}
+
+async function joinAll(hub: Hub, seatIds: readonly string[]): Promise<Map<string, string>> {
+  const tokens = new Map<string, string>();
+  for (const seatId of seatIds) {
+    const res = await post(hub.url(), '/api/join', {
+      protocol: 1,
+      roomCode: hub.code(),
+      name: seatId,
+      seatId,
+    });
+    const body = (await res.json()) as JoinResponse;
+    assert.ok(body.ok, `${seatId} 进场失败：${JSON.stringify(body)}`);
+    tokens.set(seatId, body.seatToken);
+  }
+  return tokens;
+}
+
+type Rig = { hub: Hub; clock: ManualClock; clients: Client[]; tokens: Map<string, string> };
+
+/**
+ * 等到每个客户端都收到了服务端当前的光标。
+ *
+ * SSE 是异步的：submit 的 HTTP 响应回来时，广播的那几个字节可能还在回环网卡上。
+ * 直接断言会随机变红 —— 而随机变红的测试等于没有测试。
+ */
+async function settle(r: Rig, timeoutMs = 3000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const s = r.hub.room().state;
+    const behind = r.clients.filter((c) => {
+      const h = c.head;
+      return h === null || h.year !== s.year || h.quarter !== s.quarter || h.step !== s.step || h.phase !== s.phase;
+    });
+    if (behind.length === 0) return;
+    if (Date.now() > until) throw new Error(`还有 ${behind.map((c) => c.seatId).join(',')} 没跟上服务端光标`);
+    await new Promise((res) => setTimeout(res, 5));
+  }
+}
+
+async function rig(seats = 3, over: Parameters<typeof serve>[0] = {}): Promise<Rig> {
+  const clock = manualClock();
+  const seatNames = Array.from({ length: seats }, (_, i) => `T${i + 1}`);
+  const hub = await serve({
+    port: 0,
+    staticRoot: null,
+    dataDir: null,
+    tickMs: 0,
+    clock,
+    seatNames,
+    session: { seed: 'e2e', teamCount: seats, devChecks: false },
+    requireJoinApproval: false,
+    turnTimeoutMs: 20_000,
+    ...over,
+  });
+  const tokens = await joinAll(hub, hub.room().seats.map((s) => s.seatId));
+  const clients: Client[] = [];
+  for (const [seatId, token] of tokens) clients.push(await connect(hub.url(), seatId, token));
+  return { hub, clock, clients, tokens };
+}
+
+/**
+ * 各队提交一次本组的排队，屏障凑齐 → 推进一组。
+ *
+ * `queueFor` 让调用方按组塞真动作进去 —— 一局全空转是测不出「增量推没漏」的：
+ * 没有事件的话那条恒等式两边都是空数组，永远成立。
+ */
+async function advanceOneGroup(r: Rig, queueFor?: (seatId: string, key: string) => readonly unknown[]): Promise<void> {
+  const g = currentGroup(r.hub.room());
+  if (g === null) return;
+  for (const [seatId, token] of r.tokens) {
+    await post(r.hub.url(), '/api/submit', {
+      seatToken: token,
+      groupKey: g.key,
+      queue: queueFor === undefined ? [] : queueFor(seatId, g.key),
+    });
+  }
+}
+
+/** 一份「会真的花钱」的排队：年初借长贷、季度里付管理费 */
+function realQueue(seatId: string, key: string): readonly unknown[] {
+  if (key.includes('yearStart')) {
+    return [{ id: 1, label: 'loan', action: { type: 'applyLongTermLoan', seatId, step: 8, amount: 20, termYears: 5 } }];
+  }
+  if (key.endsWith(':5')) {
+    return [{ id: 1, label: 'admin', action: { type: 'payAdminFee', seatId, step: 16, amount: 1 } }];
+  }
+  return [];
+}
+
+/** 订货会阶段：各队交一份广告，然后一路自动挑完 */
+async function passDraft(r: Rig): Promise<void> {
+  let guard = 0;
+  while (r.hub.room().roomPhase === 'draft' && guard++ < 200) {
+    const room = r.hub.room();
+    if (room.draft === null) {
+      for (const [seatId, token] of r.tokens) {
+        void seatId;
+        await post(r.hub.url(), '/api/draft/ads', {
+          seatToken: token,
+          round: room.draftRound,
+          ads: [{ market: 'local', product: 'P1', amountFen: 100 + guard }],
+        });
+      }
+    } else {
+      await host(r.hub, { kind: 'draftAutoFinish' });
+    }
+  }
+}
+
+/** 打完一整年 */
+async function playOneYear(r: Rig, queueFor?: (seatId: string, key: string) => readonly unknown[]): Promise<void> {
+  const startYear = r.hub.room().state.year;
+  let guard = 0;
+  while (r.hub.room().state.year === startYear && r.hub.room().state.phase !== 'finished' && guard++ < 400) {
+    if (r.hub.room().roomPhase === 'draft') await passDraft(r);
+    else await advanceOneGroup(r, queueFor);
+  }
+}
+
+// ============================================================================
+// 验收第 1 条：无失步
+// ============================================================================
+
+test('① 多客户端接入打完一整年，每端看到的自己与服务端权威状态逐字节相同', async () => {
+  const r = await rig(3);
+  try {
+    await playOneYear(r);
+    await settle(r);
+    const room = r.hub.room();
+    assert.ok(room.state.year >= 2, `应当打完第一年，实际停在第 ${room.state.year} 年`);
+
+    for (const c of r.clients) {
+      assert.ok(c.head !== null);
+      const authoritative = room.state.seats.find((s) => s.id === c.seatId);
+      assert.ok(authoritative !== undefined);
+      assert.equal(
+        canonicalize(c.head.self),
+        canonicalize(authoritative),
+        `${c.seatId} 看到的自己与服务端权威状态不一致 —— 这就是失步`,
+      );
+      assert.equal(c.head.year, room.state.year, '光标必须一致');
+      assert.equal(c.head.step, room.state.step);
+    }
+
+    // 失步在这套架构里是**结构上不可能**的：客户端不算状态，只渲染服务端算好的视图。
+    // ci.sh 的纪律检查禁止 web/net/ import apply —— 拿不到能改状态的函数，就改不出第二个状态。
+    // 这条断言是那句话的现场确认：三端的自己合起来正好还原出服务端的席位表。
+    const rebuilt = r.clients.map((c) => canonicalize(c.head!.self)).join('|');
+    const authoritativeAll = room.state.seats.map((s) => canonicalize(s)).join('|');
+    assert.equal(rebuilt, authoritativeAll);
+  } finally {
+    for (const c of r.clients) c.stop();
+    await r.hub.close();
+  }
+});
+
+test('① 每端攒出来的流水与服务端那一份逐条相同（增量推没漏也没重）', async () => {
+  const r = await rig(3);
+  try {
+    await playOneYear(r, realQueue);
+    await settle(r);
+    const room = r.hub.room();
+    for (const c of r.clients) {
+      const mine = room.state.log.filter((e) => e.seatId === c.seatId);
+      assert.ok(mine.length > 5, `${c.seatId} 第一年应当有若干条流水，实为 ${mine.length}`);
+      assert.equal(canonicalize(c.log), canonicalize(mine), `${c.seatId} 攒出来的流水与服务端不一致`);
+    }
+  } finally {
+    for (const c of r.clients) c.stop();
+    await r.hub.close();
+  }
+});
+
+// ============================================================================
+// 验收第 2 条：广播的是增量，一次阶段推进的总下行 < 50 KB
+// ============================================================================
+
+test('② 一次阶段推进的总下行远小于 50 KB（对照全量广播）', async () => {
+  const r = await rig(6);
+  try {
+    // 先跑到有内容的地方（第一年 Q2），免得量的是一局空状态
+    let guard = 0;
+    while (r.hub.room().state.quarter < 2 && guard++ < 50) {
+      if (r.hub.room().roomPhase === 'draft') await passDraft(r);
+      else await advanceOneGroup(r, realQueue);
+    }
+
+    await settle(r);
+    const before = r.clients.map((c) => c.bytes);
+    await advanceOneGroup(r, realQueue);
+    await settle(r);
+    const delta = r.clients.reduce((sum, c, i) => sum + (c.bytes - (before[i] ?? 0)), 0);
+
+    // 对照：全量广播 = 整局状态 × 客户端数
+    const full = Buffer.byteLength(canonicalize(r.hub.room().state), 'utf8') * r.clients.length;
+    assert.ok(delta > 0, '推进一组总该推点什么');
+    assert.ok(
+      delta < 50_000,
+      `一次阶段推进对 ${r.clients.length} 个客户端的总下行 ${delta} 字节，超过 50 KB 预算`,
+    );
+    assert.ok(delta < full, `增量 ${delta} 应当明显小于全量 ${full}`);
+    // 留个数字在输出里，将来状态变胖了一眼能看见
+    console.log(`   下行实测：${r.clients.length} 客户端 × 一次阶段推进 = ${delta} 字节（全量对照 ${full} 字节）`);
+  } finally {
+    for (const c of r.clients) c.stop();
+    await r.hub.close();
+  }
+});
+
+// ============================================================================
+// 验收第 3 条：断线重连靠 Last-Event-ID 补齐
+// ============================================================================
+
+test('③ 断线 30 秒再接回：靠 Last-Event-ID 只补错过的那几帧，状态自动补齐', async () => {
+  const r = await rig(3);
+  try {
+    await advanceOneGroup(r);
+    await settle(r);
+
+    const victim = r.clients[0];
+    assert.ok(victim !== undefined);
+    const atDisconnect = victim.lastId;
+    const logAtDisconnect = victim.log.length;
+    victim.stop();
+    await new Promise((res) => setTimeout(res, 20));
+
+    // 拔了 30 秒，期间全班照常推进两组
+    r.clock.advance(30_000);
+    for (let i = 0; i < 2; i++) {
+      await advanceOneGroup(r);
+      await new Promise((res) => setTimeout(res, 30));
+    }
+
+    // 插回去：EventSource 自动带上 Last-Event-ID，这里手工模拟同一件事
+    const back = await connect(r.hub.url(), victim.seatId, victim.token, atDisconnect);
+    await new Promise((res) => setTimeout(res, 30));
+
+    assert.ok(back.frames.length > 0, '重连后应当立刻收到补齐的帧');
+    assert.equal(back.frames[0]?.resetLog, false, '缺口在缓冲区内就该走增量补齐，而不是重发全量');
+    assert.ok(back.frames[0] !== undefined && back.frames[0].id > atDisconnect, '补的必须是断线之后的帧');
+
+    const room = r.hub.room();
+    const mine = room.state.log.filter((e) => e.seatId === victim.seatId);
+    const rebuilt = [...victim.log.slice(0, logAtDisconnect), ...back.log];
+    assert.equal(canonicalize(rebuilt), canonicalize(mine), '补齐之后流水必须完整，无需刷新页面');
+    assert.equal(
+      canonicalize(back.head?.self),
+      canonicalize(room.state.seats.find((s) => s.id === victim.seatId)),
+      '补齐之后状态与服务端一致',
+    );
+    back.stop();
+  } finally {
+    for (const c of r.clients) c.stop();
+    await r.hub.close();
+  }
+});
+
+test('③ 断得太久（缺口滚出缓冲区）退回全量，而不是「补齐失败」', async () => {
+  const r = await rig(2);
+  try {
+    const victim = r.clients[0];
+    assert.ok(victim !== undefined);
+    victim.stop();
+    await new Promise((res) => setTimeout(res, 20));
+
+    // 谎报一个远古的 id：缓冲区里根本没有这一段
+    const back = await connect(r.hub.url(), victim.seatId, victim.token, 1);
+    await new Promise((res) => setTimeout(res, 30));
+    assert.ok(back.frames.length > 0);
+    // 这里补得动就走增量；补不动就发全量。两条路的结果一样，只是后者多几 KB
+    assert.equal(
+      canonicalize(back.head?.self),
+      canonicalize(r.hub.room().state.seats.find((s) => s.id === victim.seatId)),
+    );
+    back.stop();
+  } finally {
+    for (const c of r.clients) c.stop();
+    await r.hub.close();
+  }
+});
+
+test('③ 轮询降级 `?poll=1` 走的是同一个增量端点', async () => {
+  const r = await rig(2);
+  try {
+    await advanceOneGroup(r);
+    const token = [...r.tokens.values()][0];
+    const res = await fetch(`${r.hub.url()}/api/stream?token=${token}&poll=1&lastId=0`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { frames: Frame[] };
+    assert.ok(body.frames.length > 0, '轮询也该拿到帧');
+    assert.equal(body.frames[0]?.resetLog, true, 'lastId=0 是首次拉取，给全量');
+  } finally {
+    for (const c of r.clients) c.stop();
+    await r.hub.close();
+  }
+});
+
+// ============================================================================
+// 验收第 5 条：全局冻结
+// ============================================================================
+
+test('⑤ 全局冻结：提交被拒、全班看得见；解冻后倒计时从冻结点续算，无人超时', async () => {
+  const r = await rig(3, { turnTimeoutMs: 20_000, groupTimeoutMs: 60_000 });
+  try {
+    await advanceOneGroup(r);
+    await settle(r);
+    r.clock.advance(50_000); // 本组还剩 10 秒
+
+    await host(r.hub, { kind: 'freeze' });
+    await new Promise((res) => setTimeout(res, 20));
+
+    for (const c of r.clients) {
+      assert.equal(c.frames.at(-1)?.room.frozen, true, `${c.seatId} 没在一帧之内看到冻结`);
+      assert.equal(c.frames.at(-1)?.room.groupRemainingMs, 10_000, '冻结时下发的剩余时间就该停在 10 秒');
+    }
+
+    const g = currentGroup(r.hub.room());
+    assert.ok(g !== null);
+    const token = [...r.tokens.values()][0];
+    const res = await post(r.hub.url(), '/api/submit', { seatToken: token, groupKey: g.key, queue: [] });
+    assert.equal(res.status, 423, '冻结期间提交必须被拒');
+
+    // 讲了十分钟
+    const stepBefore = r.hub.room().state.step;
+    r.clock.advance(600_000);
+    r.hub.pump();
+    assert.equal(r.hub.room().state.step, stepBefore, '⚠️ 冻结期间流程绝不能自己往前走');
+
+    await host(r.hub, { kind: 'thaw' });
+    await new Promise((res) => setTimeout(res, 20));
+    for (const c of r.clients) {
+      assert.equal(c.frames.at(-1)?.room.frozen, false);
+      assert.equal(c.frames.at(-1)?.room.groupRemainingMs, 10_000, '解冻后仍然是 10 秒 —— 没有人因为讲解而超时');
+    }
+
+    const ok = await post(r.hub.url(), '/api/submit', { seatToken: token, groupKey: g.key, queue: [] });
+    assert.equal(ok.status, 200, '解冻后提交恢复');
+  } finally {
+    for (const c of r.clients) c.stop();
+    await r.hub.close();
+  }
+});
+
+// ============================================================================
+// 验收第 6 条：讲师上帝模式
+// ============================================================================
+
+test('⑥ 讲师改一支队伍现金 +5W 并填理由：事件带 cause:instructor，且可回放复现', async () => {
+  const r = await rig(3);
+  try {
+    const before = r.hub.room().state.seats[0]?.cashFen ?? 0;
+    await host(r.hub, { kind: 'adjust', seatId: 'S1', amountW: 5, note: '判错了，还你 5W' });
+    await new Promise((res) => setTimeout(res, 20));
+
+    assert.equal(r.hub.room().state.seats[0]?.cashFen, before + 500);
+
+    const victim = r.clients.find((c) => c.seatId === 'S1');
+    assert.ok(victim !== undefined);
+    const marked = victim.log.filter((e) => e.cause === 'instructor');
+    assert.equal(marked.length, 1, '受影响的队伍必须看得见这一笔（07 §C.6：权威靠透明维持）');
+    assert.ok(marked[0]?.note.includes('判错了'), '理由要跟着走');
+
+    // 别队看不到别人的修正流水 —— 流水是按席位遮蔽的
+    const other = r.clients.find((c) => c.seatId === 'S2');
+    assert.equal(other?.log.filter((e) => e.seatId === 'S1').length, 0);
+
+    // 可回放：移动日志里就是一条正规 action
+    const move = r.hub.room().moves.at(-1);
+    assert.equal(move?.t, 'action');
+    assert.equal(move?.t === 'action' ? move.action.type : '', 'instructorAdjust');
+  } finally {
+    for (const c of r.clients) c.stop();
+    await r.hub.close();
+  }
+});
+
+// ============================================================================
+// 验收第 7 条：学生端拿不到别队密封金额
+// ============================================================================
+
+test('★ ⑦ 打完一整年，发给某一队的每一个字节里都不含别队的广告金额', async () => {
+  const clock = manualClock();
+  const seatNames = ['T1', 'T2', 'T3'];
+  const hub = await serve({
+    port: 0,
+    staticRoot: null,
+    dataDir: null,
+    tickMs: 0,
+    clock,
+    seatNames,
+    session: { seed: 'sealed', teamCount: 3, devChecks: false },
+    requireJoinApproval: false,
+  });
+  const clients: Client[] = [];
+  // 把发给 T1 的每一个字节原样抄一份下来
+  const seen: string[] = [];
+  try {
+    const tokens = await joinAll(hub, ['S1', 'S2', 'S3']);
+    for (const [seatId, token] of tokens) clients.push(await connect(hub.url(), seatId, token));
+
+    const r: Rig = { hub, clock, clients, tokens };
+
+    // 各队投一个**互不相同、好认**的金额
+    const marks = new Map([
+      ['S1', 111100],
+      ['S2', 222200],
+      ['S3', 333300],
+    ]);
+
+    let guard = 0;
+    while (hub.room().state.year < 2 && guard++ < 400) {
+      if (hub.room().roomPhase === 'draft') break;
+      await advanceOneGroup(r);
+    }
+    // 第二年年初：订货会
+    guard = 0;
+    while (hub.room().roomPhase === 'draft' && guard++ < 200) {
+      const room = hub.room();
+      if (room.draft === null) {
+        for (const [seatId, token] of tokens) {
+          await post(hub.url(), '/api/draft/ads', {
+            seatToken: token,
+            round: room.draftRound,
+            ads: [{ market: 'local', product: 'P1', amountFen: marks.get(seatId) ?? 0 }],
+          });
+        }
+      } else {
+        await host(hub, { kind: 'draftAutoFinish' });
+      }
+    }
+    await new Promise((res) => setTimeout(res, 50));
+
+    // 把 T1 收到的所有帧原样序列化 —— 这就是「发给它的每一个字节」
+    const t1 = clients.find((c) => c.seatId === 'S1');
+    assert.ok(t1 !== undefined);
+    for (const f of t1.frames) seen.push(JSON.stringify(f));
+    const wire = seen.join('');
+
+    assert.ok(wire.includes('111100'), '自己的广告金额应当看得见（否则这条测试什么也没证明）');
+    assert.ok(!wire.includes('222200'), 'S2 的密封广告金额泄漏进了 S1 的下行字节');
+    assert.ok(!wire.includes('333300'), 'S3 的密封广告金额泄漏进了 S1 的下行字节');
+
+    // 别队的流水也一条都不该在里面 —— 那里面有金额，等于绕过遮蔽
+    for (const f of t1.frames) {
+      for (const e of f.newEvents) {
+        assert.equal(e.seatId, 'S1', `S1 收到了 ${e.seatId} 的流水，密封破了`);
+      }
+    }
+  } finally {
+    for (const c of clients) c.stop();
+    await hub.close();
+  }
+});
+
+test('⑦ 默认档位下别队的现金 / 权益 / 资产一律 null，连派生量都减不出来', async () => {
+  const r = await rig(3, { session: { seed: 'e2e', teamCount: 3, devChecks: false, disclosure: 'ranksOnly' } });
+  try {
+    await advanceOneGroup(r);
+    await settle(r);
+    const head = r.clients[0]?.head;
+    assert.ok(head !== undefined && head !== null);
+    for (const rival of head.rivals) {
+      assert.equal(rival.cashFen, null);
+      assert.equal(rival.equityFen, null);
+      assert.equal(rival.totalAssetsFen, null, '不给资产也不给负债，所以减不出权益来');
+      assert.equal(rival.liabilitiesFen, null);
+    }
+  } finally {
+    for (const c of r.clients) c.stop();
+    await r.hub.close();
+  }
+});
+
+// ============================================================================
+// 认证：三个真实威胁
+// ============================================================================
+
+test('乱猜的令牌进不来；HOST 令牌不对改不了全班的账', async () => {
+  const r = await rig(2);
+  try {
+    const bad = await fetch(`${r.hub.url()}/api/stream?token=deadbeef`);
+    assert.equal(bad.status, 401);
+
+    const forged = await post(r.hub.url(), '/api/host', {
+      hostToken: '0'.repeat(32),
+      command: { kind: 'adjust', seatId: 'S1', amountW: 999, note: '偷偷加钱' },
+    });
+    assert.equal(forged.status, 403);
+    assert.equal(r.hub.room().state.log.filter((e) => e.cause === 'instructor').length, 0);
+  } finally {
+    for (const c of r.clients) c.stop();
+    await r.hub.close();
+  }
+});
+
+test('默认要讲师审批入队；批了才发 seatToken', async () => {
+  const clock = manualClock();
+  const hub = await serve({
+    port: 0,
+    staticRoot: null,
+    dataDir: null,
+    tickMs: 0,
+    clock,
+    seatNames: ['T1', 'T2'],
+    session: { seed: 'approve', teamCount: 2, devChecks: false },
+    // 默认就是 true，这里写出来是为了让这条测试自解释
+    requireJoinApproval: true,
+  });
+  try {
+    const res = await post(hub.url(), '/api/join', { protocol: 1, roomCode: hub.code(), name: '小张', seatId: 'S1' });
+    assert.equal(res.status, 202);
+    const body = (await res.json()) as JoinResponse;
+    assert.equal(body.ok, false);
+    assert.equal(body.ok === false ? body.code : '', 'AWAITING_APPROVAL');
+    const waitId = body.ok === false ? body.waitId : undefined;
+    assert.ok(waitId !== undefined);
+    assert.equal(hub.room().pendingJoins.length, 1);
+
+    const approved = await host(hub, { kind: 'approveJoin', waitId, seatId: 'S1' });
+    const out = (await approved.json()) as { ok: boolean; seatToken?: string };
+    assert.equal(out.ok, true);
+    assert.ok(typeof out.seatToken === 'string' && out.seatToken.length === 32);
+    assert.equal(hub.room().pendingJoins.length, 0);
+  } finally {
+    await hub.close();
+  }
+});
+
+test('房间码大小写不敏感，且 O/0、I/1 认错也能进 —— 投影上一定会发生一次', async () => {
+  const clock = manualClock();
+  const hub = await serve({
+    port: 0,
+    staticRoot: null,
+    dataDir: null,
+    tickMs: 0,
+    clock,
+    code: 'K0NE1S',
+    seatNames: ['T1'],
+    session: { seed: 'code', teamCount: 1, devChecks: false },
+    requireJoinApproval: false,
+  });
+  try {
+    const res = await post(hub.url(), '/api/join', { protocol: 1, roomCode: 'kOneIs', name: '小李' });
+    const body = (await res.json()) as JoinResponse;
+    assert.equal(body.ok, true, '老师念「哦」学生敲 O，而码里是 0 —— 这必须能进');
+  } finally {
+    await hub.close();
+  }
+});
+
+test('协议版本不一致直接拒绝，不让它半坏着跑', async () => {
+  const r = await rig(1);
+  try {
+    const res = await post(r.hub.url(), '/api/join', { protocol: 99, roomCode: r.hub.code(), name: 'x' });
+    const body = (await res.json()) as JoinResponse;
+    assert.equal(body.ok, false);
+    assert.equal(body.ok === false ? body.code : '', 'BAD_PROTOCOL');
+  } finally {
+    for (const c of r.clients) c.stop();
+    await r.hub.close();
+  }
+});
+
+// ============================================================================
+// 成绩导出
+// ============================================================================
+
+test('成绩导出：首三字节是 EF BB BF（R13：无 BOM 时 WPS 正常、真 Excel 全乱码）', async () => {
+  const r = await rig(2);
+  try {
+    const res = await fetch(`${r.hub.url()}/api/standings.csv?hostToken=${r.hub.hostToken()}`);
+    assert.equal(res.status, 200);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    assert.deepEqual([bytes[0], bytes[1], bytes[2]], [0xef, 0xbb, 0xbf]);
+
+    const forbidden = await fetch(`${r.hub.url()}/api/standings.csv?hostToken=nope`);
+    assert.equal(forbidden.status, 403, '成绩不该谁都能导');
+  } finally {
+    for (const c of r.clients) c.stop();
+    await r.hub.close();
+  }
+});
+
+// ============================================================================
+// 验收第 4 条：kill -9 之后恢复
+// ============================================================================
+
+test('④ kill -9 服务端再重启：从快照 + 日志尾巴恢复到最近一步', async () => {
+  const dir = mkdtempSync(pathJoin(tmpdir(), 'sandbox-e2e-'));
+  const code = 'KILL01';
+
+  // 子进程里跑一个真服务端，让它把一段对局写进存档
+  const script = `
+    import { serve } from '${pathJoin(process.cwd(), 'server/hub.ts')}';
+    import { currentGroup } from '${pathJoin(process.cwd(), 'server/room.ts')}';
+    const hub = await serve({
+      port: 0, staticRoot: null, dataDir: ${JSON.stringify(dir)}, tickMs: 0,
+      code: ${JSON.stringify(code)}, seatNames: ['T1','T2'],
+      session: { seed: 'kill', teamCount: 2, devChecks: false },
+      requireJoinApproval: false, hostToken: 'hosttoken',
+    });
+    const url = hub.url();
+    const tokens = [];
+    for (const s of hub.room().seats) {
+      const res = await fetch(url + '/api/join', { method: 'POST', body: JSON.stringify({ protocol: 1, roomCode: ${JSON.stringify(code)}, name: s.seatId, seatId: s.seatId }) });
+      tokens.push((await res.json()).seatToken);
+    }
+    for (let i = 0; i < 8; i++) {
+      const g = currentGroup(hub.room());
+      if (g === null) break;
+      for (const t of tokens) {
+        await fetch(url + '/api/submit', { method: 'POST', body: JSON.stringify({ seatToken: t, groupKey: g.key, queue: [] }) });
+      }
+    }
+    process.stdout.write(JSON.stringify({
+      year: hub.room().state.year, quarter: hub.room().state.quarter,
+      step: hub.room().state.step, phase: hub.room().state.phase,
+      moves: hub.room().moves.length, cash: hub.room().state.seats.map((s) => s.cashFen),
+    }) + '\\n');
+    // 不 close，等着被 kill -9 —— 模拟的就是「拔电源」
+    setInterval(() => {}, 1000);
+  `;
+
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], { cwd: process.cwd() });
+  const snapshot = await new Promise<string>((resolve, reject) => {
+    let out = '';
+    const timer = setTimeout(() => reject(new Error(`子进程没在 30 秒内跑完：${out}`)), 30_000);
+    child.stdout.on('data', (d: Buffer) => {
+      out += d.toString();
+      if (out.includes('\n')) {
+        clearTimeout(timer);
+        resolve(out.split('\n')[0] ?? '');
+      }
+    });
+    child.stderr.on('data', (d: Buffer) => {
+      out += d.toString();
+    });
+    child.on('exit', () => {
+      clearTimeout(timer);
+      reject(new Error(`子进程提前退出：${out}`));
+    });
+  });
+  const expected = JSON.parse(snapshot) as { year: number; quarter: number; step: number; phase: string; moves: number; cash: number[] };
+
+  child.kill('SIGKILL');
+  await new Promise((res) => setTimeout(res, 100));
+
+  // 重启，从存档恢复
+  const clock = manualClock();
+  const hub = await serve({
+    port: 0,
+    staticRoot: null,
+    dataDir: dir,
+    resume: true,
+    tickMs: 0,
+    clock,
+    code,
+    seatNames: ['T1', 'T2'],
+    session: { seed: 'kill', teamCount: 2, devChecks: false },
+    requireJoinApproval: false,
+  });
+  try {
+    const s = hub.room().state;
+    assert.equal(s.year, expected.year, '恢复出来的年份对不上');
+    assert.equal(s.quarter, expected.quarter);
+    assert.equal(s.phase, expected.phase);
+    assert.equal(s.step, expected.step, '恢复到的必须是最近一步，不是最近一个季度');
+    assert.deepEqual(
+      s.seats.map((x) => x.cashFen),
+      expected.cash,
+      '现金对不上 —— 恢复丢了动作',
+    );
+
+    // 学生刷新即继续：重新进场就能拿到完整视图
+    const res = await post(hub.url(), '/api/join', { protocol: 1, roomCode: code, name: 'T1', seatId: 'S1' });
+    const body = (await res.json()) as JoinResponse;
+    assert.ok(body.ok);
+    const c = await connect(hub.url(), 'S1', body.seatToken);
+    assert.equal(c.frames[0]?.resetLog, true, '新连接拿一帧全量');
+    assert.equal(
+      canonicalize(c.head?.self),
+      canonicalize(hub.room().state.seats[0]),
+      '刷新之后看到的就是恢复出来的那份状态',
+    );
+    c.stop();
+  } finally {
+    await hub.close();
+  }
+});

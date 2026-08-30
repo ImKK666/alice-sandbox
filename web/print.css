@@ -1,0 +1,66 @@
+/* web/print.css —— 打印与 PDF
+ *
+ * 07 号文档「打印与导出」：浏览器 `@media print` + `window.print()`。
+ * 直接用系统中文字体，零嵌入、零乱码、零体积，文字可选可搜 ——
+ * 服务端 headless Chromium 出 PDF 时「容器里没中文字体出方块」的风险在这条路径上是零。
+ *
+ * M3 验收第 4 条：Ctrl+P 打印利润表，A4 单页、跨页表头重复、金额列右对齐且数字宽度一致，
+ * **要在装了微软雅黑的真 Windows 机器上验证，不是 Mac**（Mac 的苹方 + SF 自带 tnum，测不出问题）。
+ */
+
+@media print {
+  @page {
+    size: A4;
+    margin: 16mm 14mm;
+  }
+
+  /* print-color-adjust 必须写在包裹元素上，**不能写在 body 上** ——
+   * Chrome 不打印 body 的背景。而且它默认值是 economy，
+   * 用户在打印预览里的「背景图形」勾选框优先级还高于 CSS、JS 无法强制。
+   * 所以这一行只是尽力而为，判错标记的可辨性**不能依赖它**（见 .mark 的符号与差额）。 */
+  .print-root {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  /* 打印时只留报表本身 */
+  body { background: #fff; font-size: 10pt; }
+  .no-print,
+  .hud,
+  .tabs,
+  .queue-panel,
+  button { display: none !important; }
+
+  .app, .main, .card { padding: 0; margin: 0; border: none; background: #fff; }
+  .cols { display: block; }
+
+  .print-root h1 { font-size: 14pt; margin-bottom: 4mm; }
+  .print-root h2 { font-size: 12pt; margin: 4mm 0 2mm; }
+
+  table { width: 100%; page-break-inside: auto; }
+
+  /* 跨页时表头重复。thead 必须是 table-header-group，否则第二页起没有列名 */
+  thead { display: table-header-group; }
+  tfoot { display: table-footer-group; }
+
+  /* 一行不许被切成两半 */
+  tr, td, th { break-inside: avoid; page-break-inside: avoid; }
+
+  th, td { border: 1px solid #999; padding: 1mm 2mm; }
+  thead th { background: #eee; }
+
+  /* 金额列在纸上同样要求数字等宽 —— 字体栈见 styles.css 的 --font-money */
+  td.money, th.money, .money-text {
+    font-family: Consolas, ui-monospace, "Microsoft YaHei", sans-serif;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  /* 判错标记：黑白打印机下靠符号和差额数字辨认，不靠底色 */
+  .mark.wrong::after { content: ""; }
+  td.cell-wrong { outline: 1.2pt solid #000; }
+
+  /* 每张报表独占一页起 */
+  .print-page { break-before: page; page-break-before: always; }
+  .print-page:first-of-type { break-before: auto; page-break-before: auto; }
+}

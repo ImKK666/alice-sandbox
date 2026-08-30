@@ -1,0 +1,33 @@
+# deploy/sandbox.service —— systemd 单元（07 §C.5）
+#
+# 装法：
+#   sudo cp deploy/sandbox.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now sandbox
+#
+# `Restart=always` + 事件日志重放 = 崩了自动拉起并恢复房间状态。
+# 这一条与 M5 验收第 4 条（kill -9 恢复）是同一件事的两半：
+# 那边保证「重启后状态回得来」，这边保证「真的会重启」。
+
+[Unit]
+Description=企业经营模拟沙盘 · 课堂服务端
+After=network.target
+
+[Service]
+Type=simple
+User=sandbox
+WorkingDirectory=/srv/sandbox
+Environment=NODE_ENV=production
+Environment=PORT=8080
+# ⚠️ 讲师密码**不进代码库**。放在这里，或用 EnvironmentFile 指一个 chmod 600 的文件
+# Environment=SANDBOX_HOST_PASSWORD=换成你的密码
+EnvironmentFile=-/etc/sandbox.env
+ExecStart=/usr/bin/node server/index.ts --port 8080 --data /srv/sandbox/data --secure
+Restart=always
+RestartSec=3
+# 存档是这个服务唯一不可再生的东西，别让它跟着进程一起被清掉
+StateDirectory=sandbox
+StandardOutput=append:/var/log/sandbox/server.log
+StandardError=append:/var/log/sandbox/server.log
+
+[Install]
+WantedBy=multi-user.target

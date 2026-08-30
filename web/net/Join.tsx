@@ -1,0 +1,320 @@
+// web/net/Join.tsx —— 进场页（学生）+ 讲师登录
+//
+// 07 §持久化与认证：**进场页必须永远显示「我是谁 / 换个身份」。**
+// 理由不是 UX 洁癖，是机房的两个事实：
+//   · 还原卡会抹掉 localStorage —— 记住的身份下节课就没了
+//   · 机房常用共享账号 —— 上一节课那个人的身份还留在这台机器上
+//
+// 所以「这台机器是谁」这件事，浏览器里那份只是**省一次输入**，权威在服务端的席位表。
+//
+// ---------------------------------------------------------------------------
+// 讲师那一半（07 §C.4）
+//
+// D13 把服务放上公网之后，域名谁都能打开 —— 所以建房必须是讲师专属的。
+// 门槛是**一个密码**（服务端从环境变量读，不进代码库）+ 长效 cookie：
+// Alice 老师登一次记住一学期。没有账号系统、没有注册、没有找回密码 ——
+// 每多一层，课前十分钟就多一件会出错的事。
+
+import { useState } from 'react';
+
+import { T } from '../i18n/text.ts';
+import type { JoinErrorCode, RoomListEntry, SeatSummary } from '../../server/protocol.ts';
+import { createRoom, hostLogin, joinRoom, listRooms } from './client.ts';
+
+export type JoinProps = {
+  /** 服务端已知的席位表（进场前也能读，`GET /api/room`）；空数组就只让填名字 */
+  readonly seats: readonly SeatSummary[];
+  /** URL 上带了 `?host` —— 直接显示讲师登录 */
+  readonly hostRequested: boolean;
+  readonly onJoined: (seatId: string, seatToken: string) => void;
+  readonly onHost: (token: string) => void;
+  readonly onOffline: () => void;
+};
+
+export function Join(props: JoinProps): React.JSX.Element {
+  const [host, setHost] = useState(props.hostRequested);
+  return (
+    <div className="main">
+      <div className="card" style={{ maxWidth: '620px', margin: '40px auto' }}>
+        <h1>{T.app.title}</h1>
+        {host ? (
+          <HostLogin onDone={props.onHost} onBack={() => setHost(false)} />
+        ) : (
+          <StudentJoin {...props} onHostMode={() => setHost(true)} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 学生
+// ============================================================================
+
+function StudentJoin(props: JoinProps & { readonly onHostMode: () => void }): React.JSX.Element {
+  const [code, setCode] = useState('');
+  const [name, setName] = useState('');
+  const [seatId, setSeatId] = useState('');
+  const [error, setError] = useState<JoinErrorCode | null>(null);
+  const [waiting, setWaiting] = useState(false);
+
+  const enter = async (): Promise<void> => {
+    setError(null);
+    const res = await joinRoom(code, name, seatId === '' ? undefined : seatId);
+    if (res.ok) {
+      setWaiting(false);
+      props.onJoined(res.seatId, res.seatToken);
+      return;
+    }
+    setError(res.code);
+    // 等讲师放行：默认开着「审批入队」，这是挡「冒充别队」那一条
+    setWaiting(res.code === 'AWAITING_APPROVAL');
+  };
+
+  return (
+    <>
+      <h3>{T.net.title}</h3>
+      <div className="stack">
+        <div className="row">
+          <label>
+            {T.net.roomCode}
+            <input
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              style={{ width: '140px', letterSpacing: '2px', textTransform: 'uppercase' }}
+            />
+          </label>
+          <span className="hint">{T.net.roomCodeHint}</span>
+        </div>
+
+        <div className="row">
+          <label>
+            {T.net.myName}
+            <input value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <span className="hint">{T.net.myNameHint}</span>
+        </div>
+
+        {props.seats.length > 0 && (
+          <div className="row">
+            <label>
+              {T.net.seat}
+              <select value={seatId} onChange={(e) => setSeatId(e.target.value)}>
+                <option value="">{T.net.anySeat}</option>
+                {props.seats.map((s) => (
+                  <option key={s.seatId} value={s.seatId} disabled={s.online}>
+                    {s.name}
+                    {s.online ? ` · ${T.net.seatOnline}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+
+        {error !== null && (
+          <div className="errors">
+            <p>{T.net.joinErrors[error]}</p>
+          </div>
+        )}
+        {waiting && <p className="hint">{T.net.waiting}</p>}
+
+        <div className="row">
+          <button className="primary" onClick={() => void enter()} disabled={code === ''}>
+            {T.net.enter}
+          </button>
+          <span className="spacer" style={{ flex: 1 }} />
+          <button onClick={props.onHostMode}>{T.net.login}</button>
+          <button onClick={props.onOffline}>{T.net.offline}</button>
+        </div>
+        <p className="hint">{T.net.modeHint}</p>
+      </div>
+    </>
+  );
+}
+
+// ============================================================================
+// 讲师
+// ============================================================================
+
+function HostLogin(props: { readonly onDone: (token: string) => void; readonly onBack: () => void }): React.JSX.Element {
+  const [password, setPassword] = useState('');
+  const [token, setToken] = useState('');
+  const [failed, setFailed] = useState(false);
+  const [rooms, setRooms] = useState<readonly RoomListEntry[]>([]);
+
+  const login = async (): Promise<void> => {
+    const res = await hostLogin(password);
+    if (!res.ok || res.token === undefined) {
+      setFailed(true);
+      return;
+    }
+    setFailed(false);
+    setToken(res.token);
+    setRooms(await listRooms(res.token));
+    props.onDone(res.token);
+  };
+
+  if (token === '') {
+    return (
+      <>
+        <h3>{T.net.login}</h3>
+        <div className="stack">
+          <div className="row">
+            <label>
+              {T.net.password}
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            </label>
+          </div>
+          <p className="hint">{T.net.passwordHint}</p>
+          {failed && <div className="errors">{T.net.loginFailed}</div>}
+          <div className="row">
+            <button className="primary" onClick={() => void login()} disabled={password === ''}>
+              {T.net.enter}
+            </button>
+            <button onClick={props.onBack}>{T.common.back}</button>
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  return <HostRooms token={token} rooms={rooms} onRefresh={async (t) => setRooms(await listRooms(t))} />;
+}
+
+/** 建房 / 复活 / 列表。这是Alice 老师每节课的第一屏 */
+function HostRooms(props: {
+  readonly token: string;
+  readonly rooms: readonly RoomListEntry[];
+  readonly onRefresh: (token: string) => Promise<void>;
+}): React.JSX.Element {
+  const [teams, setTeams] = useState(6);
+  const [seed, setSeed] = useState<string>(T.setup.defaultSeed);
+  const [startYear, setStartYear] = useState(1);
+  const [resumeCode, setResumeCode] = useState('');
+  const [made, setMade] = useState('');
+
+  const open = async (): Promise<void> => {
+    const res = await createRoom(props.token, {
+      teams,
+      seed,
+      startYear,
+      ...(resumeCode === '' ? {} : { resumeCode }),
+    });
+    if (res.ok && res.code !== undefined) {
+      setMade(res.code);
+      await props.onRefresh(props.token);
+    }
+  };
+
+  return (
+    <>
+      <h3>{T.net.createRoom}</h3>
+      <div className="stack">
+        <div className="row">
+          <label>
+            {T.setup.teamCount}
+            <input
+              type="number"
+              className="money"
+              style={{ width: '60px' }}
+              min={1}
+              max={6}
+              value={teams}
+              onChange={(e) => setTeams(Math.max(1, Math.min(6, Math.trunc(Number(e.target.value)))))}
+            />
+          </label>
+          <label>
+            {T.setup.seed}
+            <input value={seed} onChange={(e) => setSeed(e.target.value)} />
+          </label>
+        </div>
+
+        <div className="row">
+          <label>
+            {T.net.startYear}
+            <input
+              type="number"
+              className="money"
+              style={{ width: '60px' }}
+              min={1}
+              max={6}
+              value={startYear}
+              onChange={(e) => setStartYear(Math.max(1, Math.min(6, Math.trunc(Number(e.target.value)))))}
+            />
+          </label>
+          <span className="hint">{T.net.startYearHint}</span>
+        </div>
+
+        <div className="row">
+          <label>
+            {T.net.resumeRoom}
+            <input
+              value={resumeCode}
+              onChange={(e) => setResumeCode(e.target.value)}
+              style={{ width: '140px', textTransform: 'uppercase' }}
+            />
+          </label>
+          <span className="hint">{T.net.resumeHint}</span>
+        </div>
+
+        <div className="row">
+          <button className="primary" onClick={() => void open()}>
+            {T.net.createRoom}
+          </button>
+        </div>
+
+        {made !== '' && (
+          <div className="card">
+            <h2>
+              {T.net.roomCode} <b style={{ letterSpacing: '4px' }}>{made}</b>
+            </h2>
+            <p className="hint">{T.net.projectorHint}</p>
+            <a href={`/projector?code=${made}`} target="_blank" rel="noreferrer">
+              {T.net.projectorTitle}
+            </a>
+          </div>
+        )}
+
+        {props.rooms.length > 0 && (
+          <table>
+            <thead>
+              <tr>
+                <th>{T.net.roomCode}</th>
+                <th>{T.hud.year}</th>
+                <th>{T.net.seatOnline}</th>
+                <th>{T.net.archive}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {props.rooms.map((r) => (
+                <tr key={r.code}>
+                  <td>{r.code}</td>
+                  <td>
+                    {r.year} · Q{r.quarter}
+                  </td>
+                  <td>
+                    {r.online} / {r.seats}
+                  </td>
+                  <td>{r.canArchive ? T.common.yes : T.common.no}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** 「换个身份」—— 永远显示在角落里 */
+export function WhoAmI(props: { readonly name: string; readonly onChange: () => void }): React.JSX.Element {
+  return (
+    <span className="hint">
+      {props.name}
+      <button className="small" onClick={props.onChange} title={T.net.changeHint}>
+        {T.net.changeIdentity}
+      </button>
+    </span>
+  );
+}

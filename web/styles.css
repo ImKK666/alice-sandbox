@@ -1,0 +1,534 @@
+/* web/styles.css —— 界面层的全部样式
+ *
+ * D3 定的是「界面全程先用最朴素的表格」，所以这里没有设计系统、没有主题、没有组件库，
+ * 只有一份大约两百行的 CSS。M8 统一美化时改这一份即可。
+ *
+ * D10 定死教室设备是笔记本 / 机房台式机，最小宽度 1440，**不做响应式**。
+ */
+
+:root {
+  --ink: #1a1a1a;
+  --ink-soft: #5a5a5a;
+  --ink-faint: #8a8a8a;
+  --line: #d4d4d4;
+  --line-soft: #ececec;
+  --paper: #ffffff;
+  --paper-tint: #f7f7f5;
+  --accent: #1f5c8b;
+  --accent-soft: #e8f0f6;
+  --good: #0a7d28;
+  --good-soft: #e8f5ea;
+  --bad: #b00020;
+  --bad-soft: #fdecef;
+  --warn: #8a6100;
+  --warn-soft: #fdf4e0;
+  --auto: #6a4c93;
+  --auto-soft: #f1ecf7;
+
+  /* ⚠️ R5：金额列的字体栈必须把带 tnum 的西文字体放在中文字体**前面**。
+   *
+   * 微软雅黑 / 宋体 **不含 OpenType tnum 特性表**，所以单独声明 font-variant-numeric
+   * 是个空操作，而且失败无声 —— 报表金额列会「看起来差不多但就是不齐」，
+   * 开发者在 Mac 上（苹方 + SF 有 tnum）根本测不出来。
+   *
+   * Consolas 是 Windows 自带，连自托管都省了；ui-monospace 覆盖 macOS。
+   * 中文字体放在最后，只负责万一金额单元格里混进中文（如「—」「不适用」）时的回退。
+   */
+  --font-money: Consolas, ui-monospace, "SF Mono", Menlo, "Microsoft YaHei", sans-serif;
+  --font-text: "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Source Han Sans SC", sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--paper-tint);
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+#root { min-width: 1280px; }
+
+h1, h2, h3, h4 { margin: 0 0 8px; font-weight: 600; }
+h1 { font-size: 20px; }
+h2 { font-size: 17px; }
+h3 { font-size: 15px; }
+h4 { font-size: 14px; color: var(--ink-soft); }
+p { margin: 0 0 8px; }
+
+button {
+  font-family: inherit;
+  font-size: 13px;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:hover:not(:disabled) { background: #17456a; color: #fff; }
+button.danger { border-color: var(--bad); color: var(--bad); }
+button.small { padding: 2px 7px; font-size: 12px; }
+
+input, select {
+  font-family: inherit;
+  font-size: 13px;
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+}
+input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+input.money { font-family: var(--font-money); font-variant-numeric: tabular-nums; text-align: right; width: 90px; }
+input.bad { border-color: var(--bad); background: var(--bad-soft); }
+label { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---------------------------------------------------------------- 布局 */
+
+.app { display: flex; flex-direction: column; min-height: 100vh; }
+
+.hud {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 8px 16px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+.hud .brand { font-weight: 600; letter-spacing: 0.5px; }
+.hud .spacer { flex: 1; }
+.hud .clock { font-family: var(--font-money); font-variant-numeric: tabular-nums; }
+.hud .stat { display: flex; flex-direction: column; line-height: 1.25; }
+.hud .stat .k { font-size: 11px; color: var(--ink-faint); }
+.hud .stat .v { font-family: var(--font-money); font-variant-numeric: tabular-nums; font-weight: 600; }
+
+.tabs { display: flex; gap: 4px; padding: 0 16px; background: var(--paper); border-bottom: 1px solid var(--line); }
+.tabs button {
+  border: none; border-bottom: 2px solid transparent; border-radius: 0;
+  padding: 8px 14px; background: none;
+}
+.tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--accent); font-weight: 600; }
+
+.main { flex: 1; padding: 16px; }
+.cols { display: grid; grid-template-columns: 1fr 340px; gap: 16px; align-items: start; }
+.card {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+.card > h3:first-child { margin-top: 0; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.row.tight { gap: 6px; }
+.stack > * + * { margin-top: 8px; }
+
+.hint { font-size: 12px; color: var(--ink-faint); line-height: 1.5; }
+.note { font-size: 12px; color: var(--ink-soft); background: var(--paper-tint); border-left: 3px solid var(--line); padding: 6px 10px; }
+
+.badge {
+  display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 3px;
+  background: var(--line-soft); color: var(--ink-soft); white-space: nowrap;
+}
+.badge.auto { background: var(--auto-soft); color: var(--auto); }
+.badge.anytime { background: var(--warn-soft); color: var(--warn); }
+.badge.role { background: var(--accent-soft); color: var(--accent); }
+.badge.bad { background: var(--bad-soft); color: var(--bad); }
+.badge.good { background: var(--good-soft); color: var(--good); }
+
+/* ---------------------------------------------------------------- 表格 */
+
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { border: 1px solid var(--line-soft); padding: 4px 8px; text-align: left; vertical-align: top; }
+thead th { background: var(--paper-tint); font-weight: 600; white-space: nowrap; }
+tbody tr:hover { background: #fafafa; }
+table.compact th, table.compact td { padding: 2px 6px; }
+
+/* 金额列。tnum 靠上面那条字体栈生效 */
+td.money, th.money, .money-text {
+  font-family: var(--font-money);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+tr.total > td, tr.total > th { border-top: 2px solid var(--ink-soft); font-weight: 600; }
+tr.section > td { background: var(--paper-tint); font-weight: 600; }
+tr.dim > td { color: var(--ink-faint); }
+
+.neg { color: var(--bad); }
+
+/* 判错标记 —— R6：**绝不能只靠颜色**。
+ * ① 色盲；② 黑白打印机；③ print-color-adjust 默认是 economy，
+ *    而且用户在打印预览里的「背景图形」勾选框优先级高于 CSS、JS 无法强制。
+ * 所以每个标记都同时带符号和差额数字。 */
+.mark { font-family: var(--font-money); white-space: nowrap; font-weight: 600; }
+.mark.ok { color: var(--good); }
+.mark.wrong { color: var(--bad); }
+td.cell-wrong { background: var(--bad-soft); }
+td.cell-ok { background: var(--good-soft); }
+
+/* ---------------------------------------------------------------- 向导 */
+
+.group-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.group-head .n { font-family: var(--font-money); color: var(--ink-faint); font-size: 12px; }
+.group-head h2 { margin: 0; }
+
+.steplist { display: flex; flex-direction: column; gap: 10px; }
+.step {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--paper);
+}
+.step > header {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px; background: var(--paper-tint); border-bottom: 1px solid var(--line-soft);
+}
+.step > header .no { font-family: var(--font-money); color: var(--ink-faint); min-width: 22px; }
+.step > header .name { font-weight: 600; }
+.step > header .spacer { flex: 1; }
+.step .body { padding: 10px; }
+.step.auto > header { background: var(--auto-soft); }
+
+.queue li { display: flex; align-items: center; gap: 8px; padding: 3px 0; border-bottom: 1px dotted var(--line-soft); }
+.queue { list-style: none; margin: 0; padding: 0; }
+.queue .who { font-size: 11px; color: var(--ink-faint); min-width: 42px; }
+.queue .what { flex: 1; }
+
+.seatbar { display: flex; gap: 4px; flex-wrap: wrap; }
+.seatbar button { border-radius: 14px; }
+.seatbar button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.seatbar button.bankrupt { text-decoration: line-through; opacity: 0.5; }
+
+.events { max-height: 260px; overflow: auto; font-size: 12px; }
+.events li { list-style: none; padding: 2px 0; border-bottom: 1px dotted var(--line-soft); }
+.events .amt { font-family: var(--font-money); font-variant-numeric: tabular-nums; }
+.events .cause-instructor { background: var(--warn-soft); }
+
+.errors { border: 1px solid var(--bad); background: var(--bad-soft); border-radius: 4px; padding: 8px 12px; }
+.errors h4 { color: var(--bad); margin: 0 0 4px; }
+.errors li { font-size: 13px; }
+
+/* ---------------------------------------------------------------- 订货会 */
+
+.meeting { max-width: 1100px; margin: 0 auto; }
+.curtain {
+  min-height: 340px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 14px; background: var(--ink); color: #fff; border-radius: 6px; padding: 40px;
+}
+.curtain h2 { color: #fff; }
+.curtain .hint { color: #bbb; }
+
+.adtable td.locked { background: var(--line-soft); color: var(--ink-faint); text-align: center; }
+.adtable input { width: 72px; }
+
+.cards { display: flex; flex-wrap: wrap; gap: 8px; }
+.card-order {
+  border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; min-width: 150px;
+  background: var(--paper); cursor: pointer; text-align: left;
+}
+.card-order:hover { border-color: var(--accent); }
+.card-order .qty { font-family: var(--font-money); font-size: 18px; font-weight: 600; }
+.card-order .meta { font-size: 11px; color: var(--ink-soft); }
+.card-order.risky { border-color: var(--warn); background: var(--warn-soft); }
+
+/* ---------------------------------------------------------------- 盘面占位 */
+
+.board { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.zone { border: 1px solid var(--line); border-radius: 4px; background: var(--paper); padding: 10px; }
+.zone h4 { margin-top: 0; }
+.zone dl { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; margin: 0; font-size: 13px; }
+.zone dt { color: var(--ink-soft); }
+.zone dd { margin: 0; font-family: var(--font-money); font-variant-numeric: tabular-nums; text-align: right; }
+
+/* ---------------------------------------------------------------- 盘面（M4）
+ *
+ * 94 个 CSS 绝对定位的 DOM 格。坐标全部来自 board-layout.ts 的百分比，
+ * 这里只管长相 —— 换配色不该动坐标，改坐标不该动这里。
+ *
+ * 长宽比锁死 aspect-ratio，因为坐标是百分比：容器一旦变形，格子就跟着变形。
+ * D10 定死最小宽度 1440、不做响应式，所以一个固定比例够用。
+ */
+
+.board-surface {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  background: #eef4f8;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.bzone {
+  position: absolute;
+  border: 1px solid #b9d3e4;
+  border-radius: 5px;
+  background: #ffffff88;
+}
+.bzone-title {
+  position: absolute;
+  left: 6px;
+  top: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  letter-spacing: 1px;
+}
+
+.bcell {
+  position: absolute;
+  border: 1px solid #c9d8e2;
+  border-radius: 3px;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 1px 2px;
+}
+.bcell-label {
+  font-size: 10px;
+  line-height: 1.15;
+  color: var(--ink-faint);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.bcell-value {
+  font-family: var(--font-money);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.bcell-value em { font-style: normal; font-size: 10px; font-weight: 400; color: var(--ink-soft); margin-left: 2px; }
+
+.bcell.filled { border-color: var(--accent); background: #fff; }
+.bcell.empty { background: #f6f9fb; }
+.bcell.empty .bcell-value { color: var(--ink-faint); }
+
+/* 高亮：操作某一步时把相关格子点亮。同时用边框和底色，不只用颜色 */
+.bcell.lit { border-width: 2px; border-color: var(--warn); background: var(--warn-soft); }
+
+/* 分区配色照抄实体盘：财务黄橙红、生产蓝、物流黄粉、营销橙、费用绿 */
+.bcell.k-cash { background: #d8f0dc; border-color: #4c9a5f; }
+.bcell.k-receivable.filled, .bcell.k-payable.filled { background: #fdf3d4; border-color: #c9a227; }
+.bcell.k-loanLong.filled { background: #f7dcdc; border-color: #b04545; }
+.bcell.k-loanShort.filled { background: #fbe4d0; border-color: #c07830; }
+.bcell.k-loanOther.filled { background: #fdf0cf; border-color: #c9a227; }
+.bcell.k-line.filled, .bcell.k-tag.filled, .bcell.k-netValue.filled { background: #d9ecf7; border-color: #3d86b5; }
+.bcell.k-materialWarehouse.filled, .bcell.k-materialTransit.filled { background: #dfeef8; border-color: #3d86b5; }
+.bcell.k-materialOrder.filled { background: #fdf7cf; border-color: #c9a227; }
+.bcell.k-productWarehouse.filled { background: #fbe9c0; border-color: #c9922a; }
+.bcell.k-productOrder.filled { background: #f8dde6; border-color: #b5537a; }
+.bcell.k-market.filled { background: #fbe0c8; border-color: #c07830; }
+.bcell.k-license.filled { background: #fdf6d8; border-color: #c9a227; }
+.bcell.k-iso.filled { background: #fadde8; border-color: #b5537a; }
+.bcell.k-expense.filled { background: #d9edd9; border-color: #4c9a5f; border-radius: 40%; }
+.bcell.k-expense { border-radius: 40%; }
+
+/* 筹码堆叠：最多 8 枚图标，超过显示 ×47 */
+.chips { display: flex; gap: 1px; flex-wrap: wrap; justify-content: center; font-size: 10px; color: var(--ink-soft); }
+.chip {
+  display: inline-block; width: 5px; height: 5px; border-radius: 50%;
+  background: var(--accent); opacity: 0.75;
+}
+
+/* ---------------------------------------------------------------- spike */
+
+.spike-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.spike-text {
+  min-height: 120px; display: flex; align-items: center; justify-content: center;
+  font-size: 18px; border: 1px dashed var(--line); border-radius: 4px; background: var(--paper-tint);
+}
+.spike-surface {
+  position: relative; width: 100%; aspect-ratio: 3 / 1.2;
+  background: #eef4f8; border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
+}
+.flying-chip {
+  position: absolute;
+  width: 34px; height: 34px; border-radius: 50%;
+  background: #4c9a5f; color: #fff;
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-money); font-weight: 700; font-size: 13px;
+  box-shadow: 0 2px 6px #0003;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.float-label {
+  position: absolute; right: 8px; bottom: 8px;
+  background: var(--bad); color: #fff; padding: 3px 9px; border-radius: 3px;
+  font-family: var(--font-money); font-size: 13px; font-weight: 600;
+}
+
+/* 动画：飞行中的那一枚筹码 + 播报条 */
+.board-surface .flying-chip {
+  position: absolute;
+  left: 0; top: 0;
+  width: 30px; height: 30px; border-radius: 50%;
+  background: #4c9a5f; color: #fff;
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-money); font-weight: 700; font-size: 12px;
+  box-shadow: 0 2px 6px #0004;
+  pointer-events: none;
+  z-index: 5;
+}
+/* 讲师修正的筹码换个颜色 —— 课堂权威靠透明维持（C.6），改了什么要看得见 */
+.board-surface .flying-chip[data-cause="instructor"] { background: var(--warn); }
+.board-surface .flying-chip[data-cause="auto"] { background: var(--auto); }
+
+.board-caption {
+  position: absolute;
+  left: 50%; bottom: 6px; transform: translateX(-50%);
+  background: #1a1a1acc; color: #fff;
+  padding: 4px 12px; border-radius: 3px; font-size: 13px;
+  max-width: 80%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  pointer-events: none; z-index: 6;
+}
+
+/* 高亮时轻微放大，让「这一格正在被动」更明显。用 outline 不用 border：
+ * border 会改变盒模型尺寸，94 个格子里有一个跳一下就很难看 */
+.bcell.lit { outline: 2px solid var(--warn); outline-offset: -1px; background: var(--warn-soft); z-index: 2; }
+
+/* 资格牌 / 标识牌：背面朝上 vs 翻正面。翻面交给 CSS，不用 JS
+ *
+ * ⚠️ **静止态一律零旋转**，翻面只用 scaleX。
+ *
+ * 第一版写的是 `rotateY(180deg)` 配内层再来一次 `rotateY(180deg)` 抵消 ——
+ * 两次镜像确实读得回来，但那是个一碰就碎的写法：谁把内层那行删了，
+ * 屏幕上就多出一片镜像的中文，而 M4 验收第 1 条明写「**屏幕上没有任何倒置或侧转的中文**」。
+ * D11-1 花了力气把实体盘 180° 倒印的财务中心正过来，不该在这儿又倒回去。
+ *
+ * scaleX 在中间那一帧压成一条线，视觉上就是「翻过去了」，而静止时是 scaleX(1)，
+ * 不可能留下镜像文字。 */
+.flipcard {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 82%; height: 62%; border-radius: 2px;
+  font-size: 11px; font-weight: 600;
+  transition: background 300ms, color 300ms;
+  animation: flip 420ms cubic-bezier(.4,.1,.3,1);
+}
+@keyframes flip {
+  0%   { transform: scaleX(1); }
+  50%  { transform: scaleX(0.06); }
+  100% { transform: scaleX(1); }
+}
+.flipcard.down {
+  /* 背面：压暗 + 斜纹。学生要的是「我还差哪几张牌」，那是个清点动作，
+     只把数字置灰不够，得让「没拿到」自己跳出来 */
+  background: repeating-linear-gradient(45deg, #dfe6ea 0 4px, #e9eef1 4px 8px);
+  color: var(--ink-faint);
+}
+.flipcard.up { background: #fff8dc; color: var(--ink); }
+
+/* 贷款桶：S032「拿一个空桶放进对应格，桶里放张字条写贷款金额」 */
+.barrel { display: flex; flex-direction: column; align-items: center; gap: 1px; line-height: 1; }
+.barrel-body {
+  width: 14px; height: 11px;
+  background: linear-gradient(#c9a227, #a8851c);
+  border-radius: 2px 2px 4px 4px;
+  box-shadow: inset 0 2px 0 #0002;
+}
+.barrel-slip {
+  background: #fffdf2; border: 1px solid #d8c98a; border-radius: 1px;
+  padding: 0 3px; font-size: 11px; font-weight: 600;
+}
+.barrel-count { font-size: 9px; color: var(--ink-faint); }
+
+/* ==========================================================================
+   联机（M5）
+   ========================================================================== */
+
+/* 冻结遮罩。M5 验收第 5 条：点下后全班在 1 秒内看到「讲师正在讲解」。
+   盖在最上层、不可穿透 —— 这一刻学生该看老师，不该看屏幕。
+   `no-print` 是因为讲师常在冻结时让学生打印报表来讲评。 */
+.frozen-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: #fff;
+  background: rgba(17, 24, 28, 0.86);
+  backdrop-filter: blur(2px);
+}
+.frozen-overlay h1 { font-size: 40px; margin: 0 0 8px; letter-spacing: 4px; }
+.frozen-overlay p { margin: 0; color: #cbd5da; }
+
+/* 席位条上的联机状态：在线 / 掉线 / 托管 / 已交 */
+.seatbar .badge { margin-left: 4px; }
+.seatbar .badge[aria-pressed='true'] { outline: 2px solid var(--accent); }
+.badge.bankrupt { background: #fde8e8; color: #a33; }
+
+/* ==========================================================================
+   投影屏（M6 / 07 §C.6）
+   ==========================================================================
+   字号按「教室后排五米外」定，不是按「一臂之外」定。
+   这一页没有任何控件 —— 有控件的那一份在老师的笔记本上，不投影。 */
+
+.projector {
+  position: relative;
+  min-height: 100vh;
+  padding: 3vh 4vw;
+  background: #0f1417;
+  color: #f2f6f8;
+  display: flex;
+  flex-direction: column;
+  gap: 3vh;
+}
+.projector h1 { font-size: 5vw; margin: 0; }
+.projector h2 { font-size: 2.4vw; margin: 0 0 1vh; color: #9fb3bd; font-weight: 500; }
+
+.projector-head { display: flex; align-items: baseline; gap: 3vw; flex-wrap: wrap; }
+.projector-label { font-size: 1.6vw; color: #7e939e; margin-right: 1vw; }
+.projector-code {
+  font-size: 7vw; font-weight: 700; letter-spacing: 0.6vw;
+  font-family: Consolas, ui-monospace, 'SF Mono', Menlo, monospace;
+}
+.projector-url { font-size: 2.4vw; color: #9fb3bd; }
+.projector-when { font-size: 2.4vw; }
+/* 倒计时用等宽数字，否则每一秒宽度都在跳 */
+.projector-clock {
+  margin-left: auto; font-size: 6vw; font-weight: 700;
+  font-family: Consolas, ui-monospace, 'SF Mono', Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.projector-seats { display: flex; gap: 2vw; flex-wrap: wrap; }
+.projector-seat {
+  flex: 1 1 12vw; padding: 2vh 1.5vw; border-radius: 12px;
+  background: #182026; border: 2px solid #24313a;
+}
+.projector-seat.out { opacity: 0.45; }
+.projector-seat-name { font-size: 3vw; font-weight: 600; }
+.projector-seat-state { font-size: 1.8vw; color: #8fd3a0; min-height: 2.2vw; }
+.projector-seat-equity { font-size: 2.6vw; margin-top: 1vh; }
+
+.projector-draft { flex: 1; }
+.projector-heat { display: flex; flex-wrap: wrap; gap: 1vw; font-size: 1.6vw; }
+.projector-heat-cell { background: #182026; border-radius: 8px; padding: 0.8vh 1vw; }
+.projector-heat-cell b { margin-left: 0.6vw; color: #ffd479; }
+
+.projector-foot { margin-top: auto; font-size: 2vw; color: #7e939e; }
+
+.projector-frozen {
+  position: absolute; inset: 0; z-index: 10;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(15, 20, 23, 0.94);
+}
+.projector-frozen h1 { font-size: 8vw; letter-spacing: 1vw; }
