@@ -44,6 +44,8 @@ npm run build && npm run serve    # 联机课堂：同进程 serve 前端 + API
 | `meeting/Meeting.tsx` | 订货会两轮制 + 密封幕布 |
 | `reports/model.ts` | 三张报表的行模型与判错。D7 三档只差一个 `tier` 字段 |
 | `reports/Reports.tsx` | 报表 + 科目流水展开 + 打印 + CSV 导出 |
+| `reports/review-card.ts` | ★**年末复盘卡**（M8）：利润桥 + 现金桥 + 全年最低点 + 几句诊断。**纯从科目流水算**，见下 |
+| `reports/ReviewCard.tsx` | 复盘卡的排版。它是**要打印发下去**的，所以轻重不靠颜色 |
 | `board/board-layout.ts` | ★**94 个格位的坐标表**。规则资产，不是界面代码 —— 换配色换框架都不动它 |
 | `board/board-values.ts` | 格位取值：几何在上表、状态在引擎，这里是接线 |
 | `board/Board.tsx` | 盘面：94 个 CSS 绝对定位的 DOM 格 + 数字 + 高亮 + 回放 |
@@ -60,7 +62,8 @@ npm run build && npm run serve    # 联机课堂：同进程 serve 前端 + API
 | `components/money.ts` | ★**金额只在这里格式化**。不走 `toLocaleString`，千分位自己插 |
 | `components/MoneyInput.tsx` | 分 ↔ W 换算。**拒绝而不是悄悄舍入** |
 | `export/csv.ts` | CSV + UTF-8 BOM。首三字节 EF BB BF 有测试守着 |
-| `print.css` | `@page A4` / 表头跨页重复 / `print-color-adjust` 写在 `.print-root` |
+| `styles.css` | ★**主题层**。色值只准写在 `:root` 里，`ci.sh` 第 ⑨ 条按这条扫（M8） |
+| `print.css` | `@page A4` / 正文宋体 10pt / 表头跨页重复 / `print-color-adjust` 写在 `.print-root` |
 | `check.html` | 纯 HTML 自检页，不依赖 React 与构建。**带去机房开这一页** |
 
 ---
@@ -85,12 +88,40 @@ M2 时六个席位就是这么各自错开了一年。
 
 ---
 
+## 复盘卡的「计划」从哪来（M8）
+
+D3 验收标准第 2 条是「学生**说得出**自己为什么亏钱」。三张报表回答不了「为什么」——
+它们给的是**结果的快照**，而「为什么」要的是这一年发生了什么。
+
+年初第 2 步「新年度规划会议」在实体沙盘里是**在白纸上做预算**（S198），
+引擎那一步是 `idle`。所以系统里没有一份「玩家填的计划」，而复盘卡也**不去补一个输入框**：
+
+```
+计划 = 你在年初已经用真金白银押下去的（接单 = 承诺交货 · 广告费 · 长贷）
+实际 = 年末这些承诺兑现了多少
+```
+
+理由两条。一是加字段要动 `GameState`，当场破掉 M8 验收第 1 条「视觉改动只动 web/」；
+二是换来的还是一份**玩家自己填的、可以随便填的**数字 ——
+复盘课上「我本来打算……」恰恰是最没有用的一句话，
+「你接了 8 张单只交出去 5 张」才是能往下追的那一句。
+
+卡上没有一个数字是「另算的」，两条恒等式钉着：
+
+```
+期初现金 + Σ流入 − Σ流出 = 期末现金     ← 引擎不变量②的逐年切片
+期初权益 + 年度净利       = 期末权益     ← 权益只由损益变动
+```
+
+---
+
 ## 分层边界（M3 验收第 6 条，由 `ci.sh` 机器检查）
 
 1. **`web/` 不 import 任何 `node:` 模块**（`web/test/` 例外，它本来就跑在 Node 上）
 2. **`engine/` 不 import 任何 React**
-3. **中文字面量只准出现在三张登记表里**：`i18n/text.ts`（界面文案）、
-   `engine/structure.ts` 的 `ACCOUNT`/`EXPENSE`（规则词汇）、`board/board-layout.ts`（盘面词汇）。
+3. **中文字面量只准出现在四张登记表里**：`i18n/text.ts`（界面文案）、
+   `engine/structure.ts` 的 `ACCOUNT`/`EXPENSE`（规则词汇）、`board/board-layout.ts`（盘面词汇）、
+   `server/text.ts`（只有服务端会说的话）。
    别处一律引用 —— D8 举的漂移例子就是「维修费 vs 设备维护费」，两个词各有各的正确位置
 4. **动画层不 import 任何能改状态的模块**。M4 验收要求「动画播到一半打断，状态逐字节相同」，
    而那条在 Node 里跑不出来 —— 所以守它的成因：拿不到能改状态的函数，就改不到状态
@@ -101,6 +132,10 @@ M2 时六个席位就是这么各自错开了一年。
 6. **`server/` 不 import React、不 import `web/`**；`server/protocol.ts` 不 import `node:`
    （它被界面也 import，要能进浏览器打包）
 7. **服务端只有 `clock.ts` 读系统时钟、只有 `ids.ts` 读随机源**。理由见 `server/README.md`
+8. **色值只准出现在 `styles.css` 的 `:root` 主题层里**（M8）。与第 3 条是同一条纪律，
+   只是把「中文」换成「颜色」：写死一处不会报错，只会在投影仪上比旁边浅一点点 ——
+   那是最难被发现、也最没人愿意去查的一类问题。
+   `print.css` / `check.html` / `index.html` / `icon.svg` 四个地方不受管，理由写在 `styles.css` 头部
 
 前几条 tsconfig 已经间接买好了保险（界面的 `types` 是空的、引擎与服务端的 `lib` 没有 `dom`），
 但那是间接的 —— 有人为了消掉一个报错补一行 `/// <reference types="vite/client" />`，
@@ -119,6 +154,7 @@ M2 时六个席位就是这么各自错开了一年。
 | 订货会真人版 == 无头版 | `test/draft.test.ts` 逐条对齐两条路径的中奖名单 |
 | 报表三档与判错 | `test/reports.test.ts`，用 golden 重放出来的真实状态 |
 | CSV 首三字节 | `test/csv.test.ts` |
+| **复盘卡没有另起一套账** | `test/review-card.test.ts`：六年整局 × 每席位 × 每一年验两条恒等式，末年再与引擎对一次锚 |
 | 组件首屏渲得出来 | `tools/render-smoke.mjs`（`node --test` 跑不了 `.tsx`，用 vite 的 SSR 加载器补的） |
 | 94 个格位与 01 号文档对得上 | `test/board-layout.test.ts`，另含「两两不重叠」——半格的偏移只有肉眼看得出来 |
 | 筹码流与 golden 现金链对平 | `test/routes.test.ts`：`Σ(飞进现金库) − Σ(飞出现金库) === 现金实际变动` |
