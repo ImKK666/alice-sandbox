@@ -74,8 +74,27 @@ export type RoomInfo = {
   readonly group: GroupInfo | null;
   /** 本组剩余毫秒；null = 不限时。**剩余毫秒不是时间戳**，见 clock.ts */
   readonly groupRemainingMs: number | null;
-  /** 待审批的进场申请数（只有讲师端会用到，学生端看着也无害） */
-  readonly pendingJoins: number;
+  /**
+   * 待审批的进场申请（只有讲师端会用到，学生端看着也无害 —— 里面没有任何令牌）。
+   *
+   * ⚠️ M6 这里下发的是**一个数字**，于是讲师控台只知道「有 3 个人在等」，
+   *    却拿不到 `waitId` 和名字，`approveJoin` 那条命令根本调不出来。
+   *    而 `requireJoinApproval` 默认是开着的（只有 `--open` 关掉）——
+   *    也就是说默认配置下学生永远卡在「等讲师放行」。M8 期间发现并补上。
+   */
+  readonly pendingJoins: readonly PendingJoinInfo[];
+};
+
+/** 一个正在等放行的人。**不含令牌** —— 令牌只在他自己复查那一次才发 */
+export type PendingJoinInfo = {
+  readonly waitId: string;
+  readonly name: string;
+  /** 他自己选的队；null = 由讲师安排 */
+  readonly seatId: string | null;
+  /** 已经等了多久（毫秒）。**下发的是时长不是时间戳**，同 clock.ts 那条理由 */
+  readonly waitedMs: number;
+  /** 讲师已经放行、只等他自己来取令牌 */
+  readonly approved: boolean;
 };
 
 // ============================================================================
@@ -155,6 +174,14 @@ export type JoinRequest = {
   readonly name: string;
   /** 想坐哪个席位；不给就由讲师指派 */
   readonly seatId?: string;
+  /**
+   * 上一次进场拿到的 `waitId` —— 带上它就是「我来看看放行了没有」。
+   *
+   * 令牌**只在这一次复查里发**，不在讲师放行的那次响应里发：
+   * 放行是讲师那台机器上的一次点击，令牌得到学生那台机器上才有用。
+   * M6 把令牌发回给了讲师，学生那边永远收不到 —— 就是这一步断的。
+   */
+  readonly waitId?: string;
 };
 
 export type JoinResponse =

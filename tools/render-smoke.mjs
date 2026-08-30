@@ -150,7 +150,7 @@ try {
     })),
     group: { key: 'k', title: '融资', firstStep: 1, lastStep: 3, phase: 'quarter' },
     groupRemainingMs: 45_000,
-    pendingJoins: 0,
+    pendingJoins: [],
   };
   ok(
     'HostPanel · 讲师控台（含全局冻结）',

@@ -14,9 +14,12 @@ import {
   draftPick,
   draftViewFor,
   headFor,
+  approveJoin,
   instructorAdjust,
   join,
   markSeen,
+  rejectJoin,
+  roomInfo,
   setController,
   stageGroup,
   startPlaying,
@@ -407,4 +410,116 @@ test('托管席位不占倒计时 —— 它在下一次 tick 里就出牌', () 
     const after = room.draft === null ? before + 1 : room.draft.awards.length + room.draft.passed.length;
     assert.ok(after >= before, '托管席位应当立刻出牌或放弃，不占用课堂时间');
   }
+});
+
+// ============================================================================
+// 审批入队（M6 交付，M8 期间发现整条路是断的并补上）
+// ============================================================================
+//
+// 这一段全部走纯状态机 + 手动时钟。端到端那两条（e2e.test.ts）证明的是
+// 「真的 HTTP 上学生进得去」，这里证明的是边界：重复复查、被拒、席位被人占了。
+
+test('审批入队：复查带 waitId 时不重复排队，放行后才发令牌', () => {
+  const clock = manualClock();
+  const { room: base } = setup(2, { requireJoinApproval: true });
+
+  const first = join(base, { name: '小张', seatId: 'S1' }, clock, fakeToken);
+  assert.equal(first.ok, false);
+  assert.equal(first.ok === false ? first.code : '', 'AWAITING_APPROVAL');
+  const waitId = first.ok === false ? first.waitId : undefined;
+  assert.ok(waitId !== undefined);
+  assert.equal(first.room.pendingJoins.length, 1);
+
+  // 学生端每两秒问一次。带 waitId 就是复查，**不能变成第二次申请**
+  let room = first.room;
+  for (let i = 0; i < 5; i++) {
+    const poll = join(room, { name: '小张', waitId }, clock, fakeToken);
+    assert.equal(poll.ok === false ? poll.code : '', 'AWAITING_APPROVAL');
+    room = poll.room;
+  }
+  assert.equal(room.pendingJoins.length, 1, '轮询五次排出了五条申请，一节课下来讲师面前会是几百行');
+
+  const approved = approveJoin(room, waitId, 'S1');
+  assert.equal(approved.ok, true);
+  // 放行只记一笔，令牌还没发 —— 它得到学生那台机器上才有用
+  assert.equal(approved.room.pendingJoins.length, 1);
+  assert.equal(approved.room.seats.find((s) => s.seatId === 'S1')?.token, '');
+
+  const got = join(approved.room, { name: '小张', waitId }, clock, fakeToken);
+  assert.ok(got.ok, '放行之后学生自己来取，应当拿到令牌');
+  assert.equal(got.ok ? got.seat.seatId : '', 'S1');
+  assert.ok(got.ok && got.seat.token !== '');
+  assert.equal(got.room.pendingJoins.length, 0, '取到之后申请该从名单上划掉');
+  // 名字用学生自己填的 —— 讲师在控台上按名字找人比按 S1 找快
+  assert.equal(got.ok ? got.seat.name : '', '小张');
+});
+
+test('审批入队：被拒之后复查得到 REJECTED，而不是一直转圈', () => {
+  const clock = manualClock();
+  const { room: base } = setup(2, { requireJoinApproval: true });
+  const first = join(base, { name: '小王' }, clock, fakeToken);
+  const waitId = first.ok === false ? first.waitId : undefined;
+  assert.ok(waitId !== undefined);
+
+  const rejected = rejectJoin(first.room, waitId);
+  assert.equal(rejected.pendingJoins.length, 0);
+
+  // 「一直在等」和「已经被拒了」长得一模一样的话，学生只会一直等下去
+  const poll = join(rejected, { name: '小王', waitId }, clock, fakeToken);
+  assert.equal(poll.ok, false);
+  assert.equal(poll.ok === false ? poll.code : '', 'REJECTED');
+});
+
+test('审批入队：不能放行到一个有人在线的席位上（会把那台机器顶下线）', () => {
+  const clock = manualClock();
+  const { room: base } = setup(2, { requireJoinApproval: true });
+
+  // S1 上先坐一个人（直接放行一次坐进去）
+  const a = join(base, { name: '先到的', seatId: 'S1' }, clock, fakeToken);
+  const aId = a.ok === false ? a.waitId : undefined;
+  assert.ok(aId !== undefined);
+  const seated = join(approveJoin(a.room, aId, 'S1').room, { name: '先到的', waitId: aId }, clock, fakeToken);
+  assert.ok(seated.ok);
+
+  // 明着要 S1 的人当场就被拒了，连队都不用排 —— 这条路本来就通
+  const taken = join(seated.room, { name: '想插队的', seatId: 'S1' }, clock, fakeToken);
+  assert.equal(taken.ok === false ? taken.code : '', 'SEAT_TAKEN');
+
+  // 真正会出事的是这一条：学生选「由讲师安排」，讲师在下拉里点错点到 S1。
+  // 控台已经把在线的席位从下拉里去掉了，但那只是一层，服务端也得拦
+  const b = join(seated.room, { name: '后到的' }, clock, fakeToken);
+  const bId = b.ok === false ? b.waitId : undefined;
+  assert.ok(bId !== undefined);
+
+  const denied = approveJoin(b.room, bId, 'S1');
+  assert.equal(denied.ok, false, '放行到有人的席位会把原来那台机器顶下线，而它收不到任何解释');
+  assert.equal(denied.room.pendingJoins.find((p) => p.waitId === bId)?.approvedSeatId ?? null, null);
+
+  // 换一个空席位就放得了行
+  const ok2 = approveJoin(b.room, bId, 'S2');
+  assert.equal(ok2.ok, true);
+  const got = join(ok2.room, { name: '后到的', waitId: bId }, clock, fakeToken);
+  assert.ok(got.ok);
+  assert.equal(got.ok ? got.seat.seatId : '', 'S2');
+});
+
+test('roomInfo 下发的是待放行名单本身，不是一个数字', () => {
+  // M6 只下发个数，于是控台知道「有 3 个人在等」却拿不到 waitId，
+  // approveJoin 那条命令根本调不出来 —— 默认配置下整条入场路径是断的
+  const clock = manualClock();
+  const { room: base } = setup(2, { requireJoinApproval: true });
+  const first = join(base, { name: '小张', seatId: 'S1' }, clock, fakeToken);
+  clock.advance(3_000);
+
+  const info = roomInfo(first.room, clock);
+  assert.equal(info.pendingJoins.length, 1);
+  const p = info.pendingJoins[0];
+  assert.ok(p !== undefined);
+  assert.equal(p.name, '小张');
+  assert.equal(p.seatId, 'S1');
+  assert.equal(p.approved, false);
+  // 下发的是**等了多久**不是时间戳 —— 同 clock.ts 那条理由
+  assert.equal(p.waitedMs, 3_000);
+  // 名单里不许出现任何令牌：学生端也收得到这一份
+  assert.equal(JSON.stringify(info.pendingJoins).includes('tok'), false);
 });

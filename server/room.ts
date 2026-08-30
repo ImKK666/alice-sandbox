@@ -104,6 +104,14 @@ export type PendingJoin = {
   readonly name: string;
   readonly seatId: string | null;
   readonly atMs: number;
+  /**
+   * 讲师放行到哪个席位；null = 还在等。
+   *
+   * 放行**不当场发令牌**：讲师点的那一下发生在讲师的机器上，而令牌只有到学生的
+   * 浏览器里才有用。所以放行只是在这里记一笔，学生下一次复查（带 waitId 的进场请求）
+   * 时才真的落座、拿到令牌。M6 把令牌发回给了讲师，学生那边永远收不到 —— 断的就是这一步。
+   */
+  readonly approvedSeatId: string | null;
 };
 
 /** 持久化与回放的单位。**日志里存的是这个，不是状态也不是事件** —— 见 persist.ts */
@@ -275,10 +283,32 @@ export type JoinOutcome =
  */
 export function join(
   room: Room,
-  req: { readonly name: string; readonly seatId?: string },
+  req: { readonly name: string; readonly seatId?: string; readonly waitId?: string },
   clock: Clock,
   newToken: () => string,
 ): JoinOutcome {
+  // ---- 复查：「我上次交了申请，放行了没有？」
+  //
+  // 学生端每隔两秒问一次。三种答案，都不含猜测：
+  //   名单里没有他   → 讲师拒绝了，或者房间重开了。对学生来说是同一件事
+  //   还没放行       → 继续等，waitId 原样奉还
+  //   已放行         → 就地落座、发令牌，并把这条申请从名单里划掉
+  const waitId = req.waitId;
+  if (waitId !== undefined) {
+    const pending = room.pendingJoins.find((p) => p.waitId === waitId);
+    if (pending === undefined) return { room, ok: false, code: 'REJECTED' };
+    if (pending.approvedSeatId === null) return { room, ok: false, code: 'AWAITING_APPROVAL', waitId };
+
+    // 放行到落座之间可能过了几秒，那个席位有可能已经被别人坐上。
+    // 这时**不划掉申请** —— 讲师换一个席位再放行一次就行，学生不用重新排队
+    const slot = room.seats.find((s) => s.seatId === pending.approvedSeatId);
+    if (slot === undefined) return { room, ok: false, code: 'NO_SUCH_ROOM' };
+    if (slot.token !== '' && slot.online) return { room, ok: false, code: 'SEAT_TAKEN', waitId };
+
+    const cleaned: Room = { ...room, pendingJoins: room.pendingJoins.filter((p) => p.waitId !== waitId) };
+    return seatTo(cleaned, pending.approvedSeatId, pending.name, clock, newToken);
+  }
+
   const wanted = req.seatId;
   if (wanted !== undefined) {
     const slot = room.seats.find((s) => s.seatId === wanted);
@@ -287,13 +317,19 @@ export function join(
   }
 
   if (room.requireJoinApproval) {
-    const waitId = `W${room.nextId}`;
-    const pending: PendingJoin = { waitId, name: req.name, seatId: wanted ?? null, atMs: clock.now() };
+    const newWaitId = `W${room.nextId}`;
+    const pending: PendingJoin = {
+      waitId: newWaitId,
+      name: req.name,
+      seatId: wanted ?? null,
+      atMs: clock.now(),
+      approvedSeatId: null,
+    };
     return {
       room: { ...room, pendingJoins: [...room.pendingJoins, pending], nextId: room.nextId + 1 },
       ok: false,
       code: 'AWAITING_APPROVAL',
-      waitId,
+      waitId: newWaitId,
     };
   }
 
@@ -325,17 +361,28 @@ function seatTo(room: Room, seatId: string, name: string, clock: Clock, newToken
   };
 }
 
-export function approveJoin(
-  room: Room,
-  waitId: string,
-  seatId: string,
-  clock: Clock,
-  newToken: () => string,
-): JoinOutcome {
+/**
+ * 讲师放行一个申请。**只是记一笔，不发令牌** —— 令牌由学生自己带 waitId 来取（见 join）。
+ *
+ * 三种拒绝，都不是「悄悄成功」：
+ *   · 名单里没有这个 waitId —— 多半是刚被拒绝过，或者点了两下
+ *   · 没有这个席位
+ *   · 席位上正坐着一个在线的人 —— 放行会把他顶下线，而他不会收到任何解释。
+ *     讲师要换人，得先「转托管」或者等对方掉线，不该由一次放行悄悄完成
+ */
+export function approveJoin(room: Room, waitId: string, seatId: string): { readonly room: Room; readonly ok: boolean } {
   const pending = room.pendingJoins.find((p) => p.waitId === waitId);
-  if (pending === undefined) return { room, ok: false, code: 'REJECTED' };
-  const cleaned: Room = { ...room, pendingJoins: room.pendingJoins.filter((p) => p.waitId !== waitId) };
-  return seatTo(cleaned, seatId, pending.name, clock, newToken);
+  if (pending === undefined) return { room, ok: false };
+  const slot = room.seats.find((s) => s.seatId === seatId);
+  if (slot === undefined) return { room, ok: false };
+  if (slot.token !== '' && slot.online) return { room, ok: false };
+  return {
+    room: {
+      ...room,
+      pendingJoins: room.pendingJoins.map((p) => (p.waitId === waitId ? { ...p, approvedSeatId: seatId } : p)),
+    },
+    ok: true,
+  };
 }
 
 export function rejectJoin(room: Room, waitId: string): Room {
@@ -947,7 +994,15 @@ export function roomInfo(room: Room, clock: Clock): RoomInfo {
     seats,
     group: groupInfoOf(room),
     groupRemainingMs: remainingMs(clock, room.groupDeadline),
-    pendingJoins: room.pendingJoins.length,
+    // 下发整张名单而不是个数：讲师控台要按名字找人、要知道 waitId 才放得了行。
+    // 里面没有任何令牌，所以学生端顺带收到也无害
+    pendingJoins: room.pendingJoins.map((p) => ({
+      waitId: p.waitId,
+      name: p.name,
+      seatId: p.seatId,
+      waitedMs: clock.now() - p.atMs,
+      approved: p.approvedSeatId !== null,
+    })),
   };
 }
 

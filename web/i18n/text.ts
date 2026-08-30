@@ -627,6 +627,7 @@ export const T = {
     changeIdentity: '换个身份',
     changeHint: '坐错队了？点这里重来 —— 机房共用账号，进错队是常事',
     waiting: '已提交申请，等讲师放行……',
+    waitingHint: '讲师会在控台上看到你的名字。放行后这一页会自己进去，不用刷新',
     offline: '单机热座（不联网）',
     online: '联机课堂',
     modeHint: '不确定就选单机 —— 它不需要服务端，打开就能玩',
@@ -702,8 +703,12 @@ export const T = {
       forceGroup: '别等了，推进本组',
       start: '开课',
       approve: '放行',
+      approved: '已放行',
       reject: '拒绝',
       pending: '待放行',
+      pendingHint: '学生那一页每两秒自己问一次，放行后他会自动进来 —— 不用叫他刷新。'
+        + '已经有人在线的队不出现在下拉里：放行到那里会把原来那台机器顶下线',
+      waited: '等了（秒）',
 
       /**
        * 控台的信息层级（M8）。

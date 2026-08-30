@@ -369,7 +369,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
 
     const outcome = join(
       rt.room(),
-      { name: body.name, ...(body.seatId === undefined ? {} : { seatId: body.seatId }) },
+      {
+        name: body.name,
+        ...(body.seatId === undefined ? {} : { seatId: body.seatId }),
+        // 带了 waitId 就是「放行了没有」的复查，不是一次新申请
+        ...(body.waitId === undefined ? {} : { waitId: body.waitId }),
+      },
       rt.clock,
       newToken,
     );
@@ -496,11 +501,13 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
         rt.patch(forceGroup(rt.room(), rt.clock, rt.timings));
         break;
       case 'approveJoin': {
-        const out = approveJoin(rt.room(), c.waitId, c.seatId, rt.clock, newToken);
+        // 放行只记一笔，**令牌不在这条响应里** —— 它得到学生那台机器上才有用，
+        // 由学生自己带 waitId 来取（room.ts 的 join）。M6 把令牌发回给了讲师，
+        // 于是学生永远收不到，默认配置下整条入场路径是断的
+        const out = approveJoin(rt.room(), c.waitId, c.seatId);
         rt.patch(out.room);
-        if (out.ok) rt.patch(startPlaying(rt.room(), rt.clock, rt.timings));
         rt.broadcast();
-        return sendJson(res, 200, out.ok ? { ok: true, seatToken: out.seat.token, seatId: out.seat.seatId } : { ok: false });
+        return sendJson(res, 200, { ok: out.ok });
       }
       case 'rejectJoin':
         rt.patch(rejectJoin(rt.room(), c.waitId));

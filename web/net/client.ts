@@ -37,15 +37,29 @@ export type Stream = { close(): void };
 const SSE_RETRIES = 3;
 const POLL_MS = 1000;
 
+/**
+ * 进场。
+ *
+ * @param waitId 上一次拿到的等号。带上它这次就是**复查**（「放行了没有？」）而不是
+ *               一次新申请 —— 不带的话学生每轮询一次就在讲师的名单上多排一次队。
+ *               令牌只在这条复查里发：讲师放行发生在讲师的机器上，令牌得到学生这边才有用。
+ */
 export async function joinRoom(
   roomCode: string,
   name: string,
   seatId?: string,
+  waitId?: string,
 ): Promise<JoinResponse> {
   const res = await fetch('/api/join', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ protocol: PROTOCOL_VERSION, roomCode, name, ...(seatId === undefined ? {} : { seatId }) }),
+    body: JSON.stringify({
+      protocol: PROTOCOL_VERSION,
+      roomCode,
+      name,
+      ...(seatId === undefined ? {} : { seatId }),
+      ...(waitId === undefined ? {} : { waitId }),
+    }),
   });
   return (await res.json()) as JoinResponse;
 }

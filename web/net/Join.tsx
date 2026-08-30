@@ -15,7 +15,7 @@
 // Alice 老师登一次记住一学期。没有账号系统、没有注册、没有找回密码 ——
 // 每多一层，课前十分钟就多一件会出错的事。
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { T } from '../i18n/text.ts';
 import type { JoinErrorCode, RoomListEntry, SeatSummary } from '../../server/protocol.ts';
@@ -56,20 +56,40 @@ function StudentJoin(props: JoinProps & { readonly onHostMode: () => void }): Re
   const [name, setName] = useState('');
   const [seatId, setSeatId] = useState('');
   const [error, setError] = useState<JoinErrorCode | null>(null);
-  const [waiting, setWaiting] = useState(false);
+  /** 等号。非 null = 申请已提交、正在等讲师放行 */
+  const [waitId, setWaitId] = useState<string | null>(null);
+  const onJoined = props.onJoined;
 
-  const enter = async (): Promise<void> => {
+  const enter = async (id?: string): Promise<void> => {
     setError(null);
-    const res = await joinRoom(code, name, seatId === '' ? undefined : seatId);
+    const res = await joinRoom(code, name, seatId === '' ? undefined : seatId, id);
     if (res.ok) {
-      setWaiting(false);
-      props.onJoined(res.seatId, res.seatToken);
+      setWaitId(null);
+      onJoined(res.seatId, res.seatToken);
       return;
     }
     setError(res.code);
     // 等讲师放行：默认开着「审批入队」，这是挡「冒充别队」那一条
-    setWaiting(res.code === 'AWAITING_APPROVAL');
+    setWaitId(res.code === 'AWAITING_APPROVAL' ? (res.waitId ?? null) : null);
   };
+
+  /**
+   * 等放行时每两秒问一次「好了没有」。
+   *
+   * 放行只能这样传回来：讲师点的那一下发生在**他的**机器上，而学生这台机器
+   * 既没有 SSE 连接（连接要 seatToken，而 seatToken 正是他在等的东西），
+   * 也没有别的下行通道。M6 缺的就是这一段轮询 —— 于是默认配置下，
+   * 学生按了「进入」就永远停在「等讲师放行」那行字上。
+   *
+   * ⚠️ 复查必须带 waitId，否则每两秒就在讲师的名单上多排一次队。
+   */
+  useEffect(() => {
+    if (waitId === null) return;
+    const timer = setInterval(() => void enter(waitId), 2000);
+    return () => clearInterval(timer);
+    // eslint 会想把 enter 也列进来，但它每次渲染都是新函数，列进来等于每帧重建定时器
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitId]);
 
   return (
     <>
@@ -112,15 +132,21 @@ function StudentJoin(props: JoinProps & { readonly onHostMode: () => void }): Re
           </div>
         )}
 
-        {error !== null && (
+        {/* 等放行本身不是错误，所以那一屏不走红框 —— 红框会让学生以为自己填错了 */}
+        {error !== null && waitId === null && (
           <div className="errors">
             <p>{T.net.joinErrors[error]}</p>
           </div>
         )}
-        {waiting && <p className="hint">{T.net.waiting}</p>}
+        {waitId !== null && (
+          <div className="empty-state">
+            <b>{T.net.waiting}</b>
+            {T.net.waitingHint}
+          </div>
+        )}
 
         <div className="row">
-          <button className="primary" onClick={() => void enter()} disabled={code === ''}>
+          <button className="primary" onClick={() => void enter()} disabled={code === '' || waitId !== null}>
             {T.net.enter}
           </button>
           <span className="spacer" style={{ flex: 1 }} />

@@ -21,7 +21,7 @@ function frame(id: number): Frame {
       seats: [],
       group: null,
       groupRemainingMs: null,
-      pendingJoins: 0,
+      pendingJoins: [],
     },
     head: null,
     newEvents: [],

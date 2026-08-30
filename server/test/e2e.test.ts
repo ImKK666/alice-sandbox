@@ -20,7 +20,7 @@ import type { LedgerEvent } from '../../engine/types.ts';
 import { manualClock, type ManualClock } from '../clock.ts';
 import { serve, type Hub } from '../hub.ts';
 import type { Frame, HostCommand, JoinResponse } from '../protocol.ts';
-import { currentGroup } from '../room.ts';
+import { currentGroup, roomInfo } from '../room.ts';
 
 // ============================================================================
 // 一个最小的 SSE 客户端
@@ -619,7 +619,18 @@ test('乱猜的令牌进不来；HOST 令牌不对改不了全班的账', async 
   }
 });
 
-test('默认要讲师审批入队；批了才发 seatToken', async () => {
+/**
+ * 审批入队的**整条路**：申请 → 等 → 讲师放行 → 学生自己取到令牌 → 真的连得上。
+ *
+ * ⚠️ M6 这条测试问的是「放行之后**讲师**那次响应里有没有令牌」，答案是有，测试全绿。
+ *    但它从来没问过要紧的那一句：**学生怎么拿到这个令牌？** 答案是拿不到 ——
+ *    讲师的 HTTP 响应到不了学生的浏览器，而学生那时候还没有 seatToken，
+ *    也就没有 SSE 连接可以收推送。`requireJoinApproval` 默认开着，
+ *    于是默认配置下每个学生都停在「等讲师放行」那行字上。
+ *
+ *    这是一条**测了实现没测需求**的测试。现在它测的是需求：学生进不进得去。
+ */
+test('审批入队：讲师放行后，学生自己复查拿到令牌并连得上', async () => {
   const clock = manualClock();
   const hub = await serve({
     port: 0,
@@ -632,21 +643,84 @@ test('默认要讲师审批入队；批了才发 seatToken', async () => {
     // 默认就是 true，这里写出来是为了让这条测试自解释
     requireJoinApproval: true,
   });
+  const ask = async (body: Record<string, unknown>): Promise<{ status: number; body: JoinResponse }> => {
+    const res = await post(hub.url(), '/api/join', { protocol: 1, roomCode: hub.code(), ...body });
+    return { status: res.status, body: (await res.json()) as JoinResponse };
+  };
   try {
-    const res = await post(hub.url(), '/api/join', { protocol: 1, roomCode: hub.code(), name: '小张', seatId: 'S1' });
-    assert.equal(res.status, 202);
-    const body = (await res.json()) as JoinResponse;
-    assert.equal(body.ok, false);
-    assert.equal(body.ok === false ? body.code : '', 'AWAITING_APPROVAL');
-    const waitId = body.ok === false ? body.waitId : undefined;
+    // ① 申请
+    const first = await ask({ name: '小张', seatId: 'S1' });
+    assert.equal(first.status, 202);
+    assert.equal(first.body.ok === false ? first.body.code : '', 'AWAITING_APPROVAL');
+    const waitId = first.body.ok === false ? first.body.waitId : undefined;
     assert.ok(waitId !== undefined);
     assert.equal(hub.room().pendingJoins.length, 1);
+    // 讲师控台要按名字找人，所以名字必须下发到 RoomInfo 上（M6 只下发了个数）
+    assert.equal(roomInfo(hub.room(), clock).pendingJoins[0]?.name, '小张');
 
+    // ② 还没批的时候复查：仍然是等，**而且不能在名单上多排一次队**
+    const again = await ask({ name: '小张', waitId });
+    assert.equal(again.body.ok === false ? again.body.code : '', 'AWAITING_APPROVAL');
+    assert.equal(again.body.ok === false ? again.body.waitId : '', waitId);
+    assert.equal(hub.room().pendingJoins.length, 1, '复查排成了第二次申请 —— 每两秒一条，一节课下来讲师面前会是几百行');
+
+    // ③ 讲师放行。**这条响应里不该有令牌** —— 它到不了学生那台机器
     const approved = await host(hub, { kind: 'approveJoin', waitId, seatId: 'S1' });
-    const out = (await approved.json()) as { ok: boolean; seatToken?: string };
-    assert.equal(out.ok, true);
-    assert.ok(typeof out.seatToken === 'string' && out.seatToken.length === 32);
+    const out = (await approved.json()) as Record<string, unknown>;
+    assert.equal(out['ok'], true);
+    assert.equal(out['seatToken'], undefined, '令牌发给了讲师 —— 学生永远收不到，这正是 M6 那个洞');
+
+    // ④ 学生自己来取
+    const got = await ask({ name: '小张', waitId });
+    assert.equal(got.status, 200);
+    assert.ok(got.body.ok);
+    const token = got.body.ok ? got.body.seatToken : '';
+    assert.equal(token.length, 32);
+    assert.equal(got.body.ok ? got.body.seatId : '', 'S1');
+    assert.equal(hub.room().pendingJoins.length, 0, '取到令牌之后申请就该从名单上划掉');
+
+    // ⑤ 令牌真的能用 —— 走 ?poll=1 降级通道拉一帧回来
+    const stream = await fetch(`${hub.url()}/api/stream?poll=1&token=${token}`);
+    assert.equal(stream.status, 200, '拿到的令牌连不上，等于没进去');
+    const text = await stream.text();
+    assert.ok(text.includes('S1'), `第一帧里应当有自己的席位，实际是 ${text.slice(0, 120)}`);
+  } finally {
+    await hub.close();
+  }
+});
+
+test('审批入队：讲师拒绝之后，学生那一页会知道自己被拒了', async () => {
+  const clock = manualClock();
+  const hub = await serve({
+    port: 0,
+    staticRoot: null,
+    dataDir: null,
+    tickMs: 0,
+    clock,
+    seatNames: ['T1'],
+    session: { seed: 'reject', teamCount: 1, devChecks: false },
+    requireJoinApproval: true,
+  });
+  try {
+    const res = await post(hub.url(), '/api/join', { protocol: 1, roomCode: hub.code(), name: '小王' });
+    const body = (await res.json()) as JoinResponse;
+    const waitId = body.ok === false ? body.waitId : undefined;
+    assert.ok(waitId !== undefined);
+
+    await host(hub, { kind: 'rejectJoin', waitId });
     assert.equal(hub.room().pendingJoins.length, 0);
+
+    // 复查时名单上已经没有他了。**不能让他继续转圈** —— 那是「一直在等」和
+    // 「已经被拒了」两种状态长得一模一样，而学生只会一直等下去
+    const after = await post(hub.url(), '/api/join', {
+      protocol: 1,
+      roomCode: hub.code(),
+      name: '小王',
+      waitId,
+    });
+    const body2 = (await after.json()) as JoinResponse;
+    assert.equal(body2.ok, false);
+    assert.equal(body2.ok === false ? body2.code : '', 'REJECTED');
   } finally {
     await hub.close();
   }

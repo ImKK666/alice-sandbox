@@ -29,7 +29,7 @@ import type { AnimationSettings } from '../board/animate.ts';
 import { MoneyInput } from '../components/MoneyInput.tsx';
 import { formatW } from '../components/money.ts';
 import { DISCLOSURE_NAMES, REPORT_MODE_NAMES, T } from '../i18n/text.ts';
-import type { RoomInfo } from '../../server/protocol.ts';
+import type { PendingJoinInfo, RoomInfo } from '../../server/protocol.ts';
 import { copyText, diagnosticsUrl, hostCommand, standingsUrl } from './client.ts';
 
 export type HostPanelProps = {
@@ -38,6 +38,56 @@ export type HostPanelProps = {
   readonly animation: AnimationSettings;
   readonly onAnimation: (a: AnimationSettings) => void;
 };
+
+/**
+ * 一条待放行申请。
+ *
+ * 学生可以指定想坐哪一队，也可以让讲师安排 —— 所以这里给一个下拉，
+ * 默认落在他自己选的那队上。**已经有人在线的席位不给选**：放行到那里会把
+ * 原来那台机器顶下线，而它不会收到任何解释（服务端也会拒，这里只是提前挡住）。
+ */
+function PendingRow(props: {
+  readonly pending: PendingJoinInfo;
+  readonly room: RoomInfo;
+  readonly cmd: (c: Parameters<typeof hostCommand>[1]) => void;
+}): React.JSX.Element {
+  const { pending, room, cmd } = props;
+  const free = room.seats.filter((s) => !s.online || s.seatId === pending.seatId);
+  const [seatId, setSeatId] = useState(pending.seatId ?? free[0]?.seatId ?? '');
+  return (
+    <tr>
+      <td>
+        <b>{pending.name}</b>
+      </td>
+      <td>
+        <select value={seatId} onChange={(e) => setSeatId(e.target.value)}>
+          {free.map((s) => (
+            <option key={s.seatId} value={s.seatId}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+      </td>
+      <td className="money">{Math.round(pending.waitedMs / 1000)}</td>
+      <td>
+        {pending.approved ? (
+          <span className="badge good">{T.net.host.approved}</span>
+        ) : (
+          <button
+            className="primary small"
+            disabled={seatId === ''}
+            onClick={() => cmd({ kind: 'approveJoin', waitId: pending.waitId, seatId })}
+          >
+            {T.net.host.approve}
+          </button>
+        )}{' '}
+        <button className="small danger" onClick={() => cmd({ kind: 'rejectJoin', waitId: pending.waitId })}>
+          {T.net.host.reject}
+        </button>
+      </td>
+    </tr>
+  );
+}
 
 /** 组倒计时。最后 10 秒转红 —— 那是老师该决定「再等等还是推进」的时刻 */
 function Countdown({ ms }: { readonly ms: number | null }): React.JSX.Element | null {
@@ -89,13 +139,31 @@ export function HostPanel({ hostToken, room, animation, onAnimation }: HostPanel
         )}
       </div>
 
-      {/* ------------------------------------------------------ 待放行 */}
-      {room.pendingJoins > 0 && (
+      {/* ------------------------------------------------------ 待放行
+          M6 这里只显示一个数字，而放行需要 waitId + seatId —— 也就是说
+          默认配置（审批入队是开着的）下，学生按了「进入」就永远停在等待页。
+          M8 期间发现并补上：名单下发到控台，一行一个人，两个按钮。 */}
+      {room.pendingJoins.length > 0 && (
         <div className="card">
           <h3>
-            {T.net.host.pending} · {room.pendingJoins}
+            {T.net.host.pending} · {room.pendingJoins.length}
           </h3>
-          <p className="hint">{T.net.changeHint}</p>
+          <p className="hint">{T.net.host.pendingHint}</p>
+          <table>
+            <thead>
+              <tr>
+                <th>{T.net.myName}</th>
+                <th>{T.net.seat}</th>
+                <th>{T.net.host.waited}</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {room.pendingJoins.map((p) => (
+                <PendingRow key={p.waitId} pending={p} room={room} cmd={cmd} />
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
 
