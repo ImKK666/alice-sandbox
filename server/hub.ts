@@ -25,6 +25,7 @@ import { RULES } from '../engine/rules.ts';
 import type { Rules } from '../engine/rules.ts';
 import { DEV_SESSION, withOverrides, type Session } from '../engine/session.ts';
 import { createAuth, clearCookie, readCookie, sessionCookie, type Auth } from './auth.ts';
+import { S } from './text.ts';
 import { systemClock, type Clock } from './clock.ts';
 import { newToken, normalizeRoomCode } from './ids.ts';
 import { openSse, pathOf, query, readJson, sendJson, sendText, serveStatic } from './http.ts';
@@ -105,7 +106,7 @@ export type ServeOptions = {
   readonly secureCookies?: boolean;
 };
 
-const DEFAULT_SEATS = ['第一队', '第二队', '第三队', '第四队', '第五队', '第六队'];
+const DEFAULT_SEATS = S.seats.defaults;
 
 export async function serve(opts: ServeOptions = {}): Promise<Hub> {
   const clock = opts.clock ?? systemClock();
@@ -174,7 +175,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
   const first = (): RoomRuntime => {
     const all = registry.all();
     const one = all[0];
-    if (one === undefined) throw new Error('还没有任何房间');
+    if (one === undefined) throw new Error(S.ops.noRoom);
     return one;
   };
 

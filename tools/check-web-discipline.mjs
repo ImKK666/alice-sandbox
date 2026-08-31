@@ -93,6 +93,16 @@ const TEXT_EXEMPT = [
   /^server\/test\//,
 ];
 
+/**
+ * 服务端那一半的登记表。
+ *
+ * `server/text.ts` 是**说给人听**的（启动横幅、排障提示）；
+ * `server/llm/prompt.ts` 是**说给模型听**的（M7 新增的第五类）。
+ * 两者分开不是洁癖：后者的好坏标准是模型命中率，会被反复调参，
+ * 而前者是稳定的；混在一张表里，改 prompt 就要碰运维文案。
+ */
+const SERVER_TEXT_EXEMPT = [/^server\/text\.ts$/, /^server\/llm\/prompt\.ts$/];
+
 /** 测试跑在 Node 上，import node: 是它的正常工作方式 */
 const NODE_EXEMPT = [/^web\/test\//];
 
@@ -166,11 +176,31 @@ function walk(dir, exts) {
  * 扫描器一路吃到几十行之后的下一个引号，中间所有注释与字符串的边界全部错位 ——
  * 于是检查器要么漏报，要么把一堆注释报成违规。**是被这个坑抓到过才补的。**
  */
+const REGEX_OK_KEYWORDS = new Set([
+  'return', 'typeof', 'case', 'in', 'of', 'delete', 'void',
+  'instanceof', 'do', 'else', 'yield', 'await', 'new',
+]);
+
 function regexAllowedAt(src, i) {
   let k = i - 1;
   while (k >= 0 && /\s/.test(src[k])) k--;
   if (k < 0) return true;
-  return '(,=:[!&|?{};+-*%~^<>'.includes(src[k]);
+  if ('(,=:[!&|?{};+-*%~^<>'.includes(src[k])) return true;
+
+  // ⚠️ 只看前一个字符是不够的，而漏掉的那一类恰好就是本文件注释里举的那个例子：
+  //
+  //     return /[",\r\n]/.test(text) ? … : text;
+  //
+  // `/` 前面是 `n`（`return` 的尾字母），按字符判会当成除号，
+  // 于是里面那个 `"` 被当成字符串起点，扫描器一路吃到几十行之后 ——
+  // 中间所有注释与字符串的边界全部错位。
+  //
+  // **这个坑是本检查器自己踩到的**：把第 ③ 条扩到 server/ 的那一刻，
+  // `server/hub.ts` 里 `csvCell()` 后面那句 JSDoc 被报成了硬编码中文。
+  // 所以再往前读一个词，认关键字。
+  let end = k + 1;
+  while (k >= 0 && /[A-Za-z_$]/.test(src[k])) k--;
+  return REGEX_OK_KEYWORDS.has(src.slice(k + 1, end));
 }
 
 /** 只抹注释，**保留字符串** —— 第 ③ 条要抓的正是字符串里的中文 */
@@ -343,6 +373,18 @@ for (const file of walk('server', ['.ts']).sort()) {
     // ⑥ protocol.ts 被界面也 import —— 有一个 node: 就打不了包
     if (imp && /^server\/protocol\.ts$/.test(rel) && imp[1].startsWith('node:')) {
       problems.push(`${at}  server/protocol.ts 是两端共用的线格式，禁止 import node: 模块\n      ${raw.trim()}`);
+    }
+
+    // ③（服务端这一半）中文只准出现在登记表里。
+    //
+    // 这条原来只扫 `web/`，服务端靠自觉 —— 而自觉在 M7 那天就不够了：
+    // 接 LLM 要写一大堆**说给模型听的话**，它们既不是界面文案也不是运维话。
+    // 与其让它们散在 `server/llm/` 各处，不如开第五张登记表并且真的扫。
+    // 开工时全服务端只有 4 行不合规，说明这条纪律本来就在被遵守，只是没人守着。
+    if (!isTest && !SERVER_TEXT_EXEMPT.some((re) => re.test(rel)) && CJK.test(code[idx] ?? '')) {
+      problems.push(
+        `${at}  中文必须进登记表：运维话进 server/text.ts，说给模型听的话进 server/llm/prompt.ts（D8）\n      ${raw.trim()}`,
+      );
     }
 
     // ⑦ 系统时钟与随机源各只有一个入口

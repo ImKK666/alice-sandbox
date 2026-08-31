@@ -52,6 +52,7 @@ import { createInitialState } from '../engine/state.ts';
 import { stepModule } from '../engine/steps/index.ts';
 import type { Action, AdSpend, GameState, MarketId, Order, ProductId } from '../engine/types.ts';
 import { canSubmit } from './acl.ts';
+import { S } from './text.ts';
 import { deadlineIn, expired, remainingMs, type Clock, type Deadline } from './clock.ts';
 import type {
   ClientHead,
@@ -653,7 +654,7 @@ function openGroupDeadline(room: Room, clock: Clock, timings: Timings): Room {
 // 机器人托管
 // ============================================================================
 
-const BOT: Advisor = createRuleBot('托管');
+const BOT: Advisor = createRuleBot(S.seats.bot);
 
 /** 给 M7 接 LLM 时换实现留的口子；v1 只有 RuleBot（07 §LLM） */
 export function botAdvisor(): Advisor {
