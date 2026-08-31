@@ -611,12 +611,13 @@ tr.cell-wrong-row > td { background: var(--bad-soft); }
   background: var(--accent); opacity: 0.75;
 }
 
-  min-height: 120px; display: flex; align-items: center; justify-content: center;
-  font-size: 18px; border: 1px dashed var(--line); border-radius: var(--r-md); background: var(--paper-tint);
-}
-  position: relative; width: 100%; aspect-ratio: 3 / 1.2;
-  background: var(--board-bg); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden;
-}
+/*
+ * 这里原来躺着两段**没有选择器**的声明（`.spike-text` / `.spike-surface` 的躯干）——
+ * M4 第 1 天那个验证 spike 的页面在前端重做时删掉了，选择器跟着走，声明留了下来。
+ * 后果是 `vite build` 每次都报两条 css-syntax-error 警告，而**构建照样成功**，
+ * 于是那两条警告在输出里躺了好几轮没人管。
+ * 已删。`web/test/styles.test.ts` 现在会为「花括号前面没有选择器」直接报错。
+ */
 .flying-chip {
   position: absolute;
   width: 34px; height: 34px; border-radius: 50%;

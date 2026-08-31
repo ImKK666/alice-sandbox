@@ -24,6 +24,7 @@ import type {
   JoinResponse,
   LoginResponse,
   RoomListEntry,
+  SeatSummary,
   SubmitResponse,
   WireQueued,
   LlmCheckResult,
@@ -33,6 +34,57 @@ import type {
 import { PROTOCOL_VERSION } from '../../server/protocol.ts';
 
 export type NetStatus = 'connecting' | 'live' | 'polling' | 'lost';
+
+// ============================================================================
+// 开局那一次探测：这台机器上到底是「单机」还是「联机」
+// ============================================================================
+
+/**
+ * `GET /api/room` 的三种结果。**404 和「连不上」是两回事** —— 这是本节的全部要点。
+ *
+ * · `room`     有服务端，而且已经开了房间 → 学生能看到座位表
+ * · `noRoom`   **有服务端，但一个房间都没有**。`npm run serve` 不带 `--room` 就是这样，
+ *              而房间是讲师登录之后才建的
+ * · `noServer` 真的没有服务端（`npm run dev` 直接开页面）→ 单机热座
+ */
+export type Probe =
+  | { readonly kind: 'room'; readonly seats: readonly SeatSummary[] }
+  | { readonly kind: 'noRoom' }
+  | { readonly kind: 'noServer' };
+
+export async function probeRoom(): Promise<Probe> {
+  try {
+    const res = await fetch('/api/room');
+    if (res.status === 404) return { kind: 'noRoom' };
+    if (!res.ok) return { kind: 'noServer' };
+    const body = (await res.json()) as { room: { seats: readonly SeatSummary[] } };
+    return { kind: 'room', seats: body.room.seats };
+  } catch {
+    return { kind: 'noServer' };
+  }
+}
+
+/**
+ * 探测结果 + 网址上有没有 `?host` → 给哪一屏。
+ *
+ * ⚠️ 这个函数抽出来只为一件事：**它是可测的**，而原来那段逻辑埋在 `useEffect` 里，
+ *    只有真起一台服务器 + 一个浏览器才碰得到。而它错过一次，且错得很难看：
+ *
+ *    `npm run serve` 起来时服务器上一个房间都没有（房间要讲师登录之后建），
+ *    `/api/room` 于是答 404。原来的写法把 404 当成「没有服务端」直接掉回单机热座，
+ *    连 `?host` 都不看 —— 于是Alice 老师照着启动横幅打开
+ *    `http://…:8080/?host=1`，看到的是**单机热座的开局设置页**。
+ *    要建房得先登录，要登录得先有房：一个死结。
+ *
+ * 两条规则，按顺序：
+ *   ① 网址上写着 `?host` → **一定**给讲师登录。奔着控台来的人，
+ *     给他一张单机开局设置页只会让他以为服务没起
+ *   ② 否则：探测到服务端（有房没房都算）→ 进场页；真连不上 → 单机热座
+ */
+export function modeAfterProbe(probe: Probe, hostRequested: boolean): 'join' | 'offline' {
+  if (hostRequested) return 'join';
+  return probe.kind === 'noServer' ? 'offline' : 'join';
+}
 
 export type Stream = { close(): void };
 

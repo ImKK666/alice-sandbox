@@ -23,6 +23,7 @@ import { formatW } from './components/money.ts';
 import { DISCLOSURE_NAMES, REPORT_MODE_HINTS, REPORT_MODE_NAMES, T } from './i18n/text.ts';
 import { InstructorConsole } from './instructor/Console.tsx';
 import { Meeting } from './meeting/Meeting.tsx';
+import { modeAfterProbe, probeRoom } from './net/client.ts';
 import { Join } from './net/Join.tsx';
 import { Projector } from './net/Projector.tsx';
 import { Online } from './net/Online.tsx';
@@ -341,22 +342,18 @@ function Classroom({ hostRequested }: { readonly hostRequested: boolean }): Reac
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      try {
-        const res = await fetch('/api/room');
-        if (!res.ok) throw new Error('no server');
-        const body = (await res.json()) as { room: { seats: readonly SeatSummary[] } };
-        if (cancelled) return;
-        setSeats(body.room.seats);
-        setMode({ kind: 'join' });
-      } catch {
-        // 没有服务端（`npm run dev` 直接开页面）—— 那就是单机热座，这是正常路径不是错误
-        if (!cancelled) setMode({ kind: 'offline' });
-      }
+      // 「探测到什么」与「据此给哪一屏」拆成两个纯函数放在 `net/client.ts` ——
+      // 判据本身才是会出错的地方（404 ≠ 没有服务端），而埋在 useEffect 里的判据
+      // 只有真起一台服务器加一个浏览器才碰得到。见那两个函数的注释
+      const probe = await probeRoom();
+      if (cancelled) return;
+      if (probe.kind === 'room') setSeats(probe.seats);
+      setMode({ kind: modeAfterProbe(probe, hostRequested) });
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [hostRequested]);
 
   if (mode.kind === 'probing') return <div className="app" />;
   if (mode.kind === 'join') {
