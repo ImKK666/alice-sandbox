@@ -27,11 +27,32 @@
 // 队名是学生自己输入的，很可能是真名。所以观测送进来之前要脱敏成席位代号，
 // 这件事由 `seat.ts` 的 `anonymize()` 负责，本文件只负责不去用那些字段。
 
+import { cardSpec } from '../../engine/draft/pool.ts';
 import { FEN_PER_W } from '../../engine/money.ts';
 import type { Rules } from '../../engine/rules.ts';
+import { MARKETS } from '../../engine/structure.ts';
+import type { MarketId } from '../../engine/types.ts';
 
 /** 给模型的性格。只进 prompt，**不进规则** —— 它改的是偏好，不是能做什么 */
 export type Persona = 'cautious' | 'balanced' | 'aggressive';
+
+// ============================================================================
+// 排版小工具
+// ============================================================================
+
+const W = (fen: number): string => `${Math.round(fen / FEN_PER_W)}W`;
+const pct = (rate: { readonly num: number; readonly den: number }): string =>
+  `${(rate.num * 100) / rate.den}%`;
+/** `1` → `1`，`1~2` → `1~2`。档位表里一大半上下限相等，写成 `1~1` 只是噪音 */
+const span = (lo: number, hi: number): string => (lo === hi ? `${lo}` : `${lo}~${hi}`);
+
+const MARKET_CN: { readonly [K in MarketId]: string } = {
+  local: '本地',
+  regional: '区域',
+  domestic: '国内',
+  asian: '亚洲',
+  international: '国际',
+};
 
 export const P = {
   // ------------------------------------------------------ schema 字段说明
@@ -39,24 +60,35 @@ export const P = {
   // 这些字符串会随 `responseSchema` 一起发出去，是模型理解字段含义的唯一来源。
   // 写得越具体，`llm_repaired` 的比例越低。
   schema: {
-    longLoanW: '今年年初想借多少长期贷款，单位 W。不借填 0',
-    targetLineCount: '今年想把生产线补到几条（含已经有的）',
-    preferredLine: '新建生产线优先用哪一种',
-    focusProducts: '今年主推哪些产品，按优先级从高到低排',
-    developMarketOf: (none: string) => `今年第 4 季开拓哪个市场；不开拓就填 ${none}`,
-    investIsoOf: (none: string) => `今年第 4 季投哪张 ISO；不投就填 ${none}`,
-    adBudgetW: '今年订货会的广告总预算，单位 W',
+    longLoanW: '今年年初想借多少长期贷款，单位 W。不借填 0。看速报里的 creditLeftW —— 那是你的上限',
+    targetLineCount:
+      '今年想把生产线补到几条（**含已经有的**）。受线位数限制（速报里的 lineSlots），'
+      + '而且新线要装完才能干活 —— 最后一两年再建基本来不及',
+    preferredLine: '新建生产线优先用哪一种。快的贵、慢的便宜，租的不要钱但年维护高',
+    focusProducts:
+      '今年主推哪些产品，按优先级从高到低排。只列**已有生产资格或今年能研发出来**的；'
+      + '外圈市场的高单价产品往往还没资格，列了也造不出来',
+    developMarketOf: (none: string) =>
+      `今年第 4 季开拓哪个市场；不开拓就填 ${none}。**要连投若干期才拿到准入，且年末换证下一年才能用**`,
+    investIsoOf: (none: string) =>
+      `今年第 4 季投哪张 ISO；不投就填 ${none}。没有 ISO 就接不了点名要求它的单`,
+    adBudgetW: '今年订货会的广告总预算，单位 W。它是下面投放表的总额上限，量力而行',
     product: '产品',
     market: '市场',
-    adsList: '广告投放表：想抢哪几个「市场 × 产品」格子，各投多少 W',
-    adAmountW: '这一格投多少 W',
-    qtyWeight: '数量权重。正数 = 偏好大单',
-    termPenalty: '账期惩罚。正数 = 讨厌长账期',
-    deadlineWeight: '交货期权重。正数 = 偏好交货期宽松的单',
-    minUnitPriceW: '保底单价（W）。低于它的格子整格放弃',
-    maxQty: '单张订单最多接几个',
-    maxTotalQty: '本次订货会**总共**最多接几个 —— 量力而行，接多了年末全部违约',
-    acceptUnqualifiedIso: '没有 ISO 资质时，要不要接点名要求 ISO 的单',
+    adsList:
+      '广告投放表：想抢哪几个「市场 × 产品」格子，各投多少 W。'
+      + '★ 广告费买的是**挑单顺序**不是订单本身 —— 宁可少投几格、每格投够，也别摊薄到每格都排最后',
+    adAmountW: '这一格投多少 W。低于参选门槛等于没投，钱照扣',
+    qtyWeight: '数量权重。正数 = 偏好大单（产能富余时调高，产能紧张时调低甚至设负）',
+    termPenalty: '账期惩罚。正数 = 讨厌长账期（现金紧的时候调高）',
+    deadlineWeight: '交货期权重。正数 = 偏好交货期宽松的单（产能紧张时调高，能给自己多留几个季度）',
+    minUnitPriceW: '保底单价（W）。低于它的格子整格放弃 —— 用来避开赚不回直接成本的低价格子',
+    maxQty: '单张订单最多接几个。防止一张巨单吃掉全部产能',
+    maxTotalQty:
+      '★ 本次订货会**总共**最多接几个。**这是防违约的那道锁，也是最容易定错的一个数。**'
+      + '算法：看速报里的 capacityLeft（到年底还能造几个）减去 owedQty（已经欠着还没交的），'
+      + '那个差就是你今年真正能再接的量。接多了年末全部违约，倒扣',
+    acceptUnqualifiedIso: '没有 ISO 资质时，要不要接点名要求 ISO 的单。一般填 false —— 接了必然违约',
     reason: '一句话说明你为什么这么定（30 字以内）。讲师会把它念给学生听，所以要说人话、要具体',
   },
 
@@ -80,6 +112,18 @@ export const P = {
       '· openOrders 手上还没交的订单（priceW 总价，deadlineQ 最晚交货季，termQ 账期，iso 点名要求的资质）',
       '· unlockedMarkets 本年度广告表允许投放的市场',
       '· rivals 别家公司（只有代号和破产与否 —— 别家的钱你看不到，这是规则，不是遗漏）',
+      '',
+      // ★ 下面这四个是**替你算好的**，不是原始状态。
+      //   它们正是打得好的玩家开会前会在纸上先算一遍的那几个数（见 P.rules 的注释）。
+      '下面这几个数是**已经替你算好的**，直接用，不用自己再推一遍：',
+      '· capacityLeft 从现在到年底、按现有产线还能造出几个（已建成的线按满负荷算，'
+      + '正在安装的按装完之后还剩几季算；**不含原料是否到位**，那要你自己看 materials/incoming）',
+      '· owedQty 已经接下、还没交货的总数量（按产品分开列在 owedByProduct 里）',
+      '· freeCapacity = capacityLeft − owedQty。**这就是你今年还能再接多少个的上限**，'
+      + '它是 maxTotalQty 的直接依据；为负说明现在就已经超接了，年末要违约',
+      '· creditLeftW 现在还能借多少（上年权益 × 倍数 − 已借）',
+      '· fixedCostW 今年剩下的固定开销（管理费 + 产线维护 + 厂房租金），什么都不干也要烧',
+      '· lineSlots 线位总数 / lineSlotsFree 还空着几个',
     ].join('\n'),
 
     /** 订货会那一次调用额外给的：每个格子的单价。不给它模型只能瞎猜哪格值钱 */
@@ -105,18 +149,31 @@ export const P = {
   /**
    * 规则底稿。★ 每一个数都来自 `rules`，一个都没写死。
    *
-   * 只写**影响战略**的那些：时间差、利率、罚则、产能。战术细节不写 ——
-   * 模型不执行战术，写了只是占 token 并且增加它跑偏的机会。
+   * ---------------------------------------------------------------------------
+   * 这一段被大幅加厚过一次，理由是使用者的一句话：**「感觉现在不够强大」**。
+   *
+   * 加厚的不是篇幅，是**算术**。原来这里只有一串参数（利率多少、几季安装），
+   * 而一个打得好的玩家脑子里装的不是参数，是由参数导出的三个数：
+   *
+   *   ① 我一年能造出几个        ← 产线条数 × 每季产量 × 还剩几季
+   *   ② 我一年雷打不动要烧多少  ← 管理费 + 维护 + 租金 + 利息
+   *   ③ 我现在还能借多少        ← 上年权益 × 倍数 − 已借
+   *
+   * 模型完全有能力自己算这三个数，但它**每次都要重算一遍**，而算错一次的表现是
+   * 「接了做不出来的单」—— 与 04 号文档里那条最常见的死法一模一样。
+   * 所以把算法直接写给它（真正的数值由 `seat.ts` 的速报现算好一起送）。
+   *
+   * 战术细节仍然不写：模型不执行战术，写了只是占 token 并增加它跑偏的机会。
    */
   rules: (r: Rules): string => {
-    const W = (fen: number): string => `${Math.round(fen / FEN_PER_W)}W`;
-    const pct = (rate: { readonly num: number; readonly den: number }): string =>
-      `${(rate.num * 100) / rate.den}%`;
+    const q = r.global.quartersPerYear;
+    const batch = r.lineRules.batchSizePerLine;
     const lines = Object.values(r.lines)
       .map(
         (l) =>
           `${l.label}（购置 ${W(l.purchaseCostFen)}，安装 ${l.installQuarters} 季，`
-          + `生产 ${l.productionQuarters} 季/件，年维护 ${W(l.maintenancePerYearFen)}）`,
+          + `每 ${l.productionQuarters} 季出 ${batch} 个 = 满负荷 ${(q / l.productionQuarters) * batch} 个/年，`
+          + `年维护 ${W(l.maintenancePerYearFen)}）`,
       )
       .join('；');
     const factories = Object.values(r.factories)
@@ -125,45 +182,199 @@ export const P = {
     const materials = Object.entries(r.materials)
       .map(([id, m]) => `${id} 提前期 ${m.leadTimeQuarters} 季`)
       .join('，');
-    const dev = Object.entries(r.products)
-      .map(([id, p]) => `${id} 需 ${p.devQuarters} 期`)
-      .join('，');
+    const products = Object.entries(r.products)
+      .map(
+        ([id, p]) =>
+          `${id}（研发 ${p.devQuarters} 期 × ${W(p.devCostPerQuarterFen)}，`
+          + `料 ${p.bom.map((b) => `${b.material}×${b.qty}`).join('+')}，直接成本 ${W(p.directCostFen)}/个）`,
+      )
+      .join('；');
 
     return [
-      `全局：一局 ${r.global.years} 年，每年 ${r.global.quartersPerYear} 季；开局现金 ${W(r.global.initialCashFen)}。`,
-      `排名比的是**所有者权益**，不是现金。`,
-      `贷款：长贷年息 ${pct(r.loans.longTermRate)}、最长 ${r.loans.longTermMaxTermYears} 年、到期还本；`
-      + `短贷年息 ${pct(r.loans.shortTermRate)}、${r.loans.shortTermTermQuarters} 季到期连本带息还。`
-      + `两者共用额度 = 上年年末权益 × ${r.loans.creditLimitMultiplier} − 已借。`,
-      `⏳ 时间差是这个游戏的核心：原料 ${materials}；产线 ${lines}；`
-      + `研发 ${dev}（每季最多 1 期）；市场准入与 ISO 只能第 ${r.marketDevelopment.onlyInQuarter} 季投、`
-      + `每年 ${r.marketDevelopment.maxPhasesPerYear} 期、**年末换证下一年才能用**。`,
-      `厂房：${factories}。`,
-      `⚠️ **违约**：订单过了最晚交货季还没交，订单作废、收入没了，还要按订单总价罚 `
-      + `${pct(r.penalties.orderDefaultRate)}。`
-      + `所以接单必须量力而行 —— 接得多而做不出来，比少接坏得多。`,
-      `应收款账期 1~${r.receivables.termSlots} 季；提前贴现扣 ${pct(r.receivables.discountRate)}。`,
-      `所得税 ${pct(r.tax.incomeTaxRate)}，亏损不交税。`,
+      `【全局】一局 ${r.global.years} 年，每年 ${q} 季；开局现金 ${W(r.global.initialCashFen)}、无产线、无产品资格、只有本地市场。`,
+      `【怎么算赢】排名比的是**所有者权益**，不是现金。权益 = 实收资本 + 历年净利润累积。`
+      + `所以「现金很多」不等于领先 —— 借来的现金同时增加负债，权益一分没涨。`
+      + `真正抬权益的只有一件事：**把货造出来、交出去、把钱收回来，而且收回来的比花掉的多。**`,
+
+      `【⏳ 时间差 —— 这个游戏的全部难点】`
+      + `原料 ${materials}（下单当季不到货）；`
+      + `产线 ${lines}；`
+      + `产品 ${products}，研发每季最多 1 期；`
+      + `市场准入与 ISO 只能第 ${r.marketDevelopment.onlyInQuarter} 季投、每年最多 `
+      + `${r.marketDevelopment.maxPhasesPerYear} 期、**年末换证下一年才能用**。`
+      + `一句话：今年做的投入，绝大多数明年才见效。`,
+
+      `【产能怎么算】能不能接一张单，只看一个数：**从现在到交货期之前，我还能造出几个。**`
+      + `每条已建成、当前空闲的线，每 N 季出 ${batch} 个（N 见上）；正在安装的线要等装完；`
+      + `而且开工之前料必须已经到货（提前期见上）。`,
+      `【厂房】线位不够就要先买或租：${factories}。全场最多 ${r.maxLineSlots} 个线位。`,
+
+      `【固定开销 —— 什么都不干也要烧的钱】`
+      + `管理费每季 ${W(r.global.adminFeePerQuarterFen)}（一年 ${W(r.global.adminFeePerQuarterFen * q)}）；`
+      + `每条线年维护见上；租的厂房每年付租金；贷款每年付息。`
+      + `这几项加起来就是你的**保本线** —— 一年的毛利低于它，权益一定往下走。`,
+
+      `【钱从哪来，按贵到便宜排】`
+      + `① 应收账款到期回款（免费，但要等 1~${r.receivables.termSlots} 季）；`
+      + `② 提前贴现，扣 ${pct(r.receivables.discountRate)}（急用现金时最先动它）；`
+      + `③ 短贷年息 ${pct(r.loans.shortTermRate)}，${r.loans.shortTermTermQuarters} 季到期连本带息还；`
+      + `④ 长贷年息 ${pct(r.loans.longTermRate)}，最长 ${r.loans.longTermMaxTermYears} 年，`
+      + `**期间只付息、到期才还本** —— 所以建产能这种「明年才回本」的事只能靠它；`
+      + `⑤ 现金已经为负时的高利贷（年息 ${pct(r.loans.otherLoans.rate)}）与紧急采购`
+      + `（价格翻 ${r.emergencyPurchase.priceMultiplier} 倍）—— 那是事故不是选择。`
+      + `③④ 共用同一个额度 = **上年年末权益 × ${r.loans.creditLimitMultiplier} − 已借**，`
+      + `一次至少借 ${W(r.loans.minAmountFen)}。权益越高借得越多 —— 这也是别让权益掉下去的一个理由。`,
+
+      `【⚠️ 违约 —— 最常见的死法】订单过了最晚交货季还没交：订单作废、收入没了，`
+      + `还要按订单总价罚 ${pct(r.penalties.orderDefaultRate)}。`
+      + `**接得多而做不出来，比少接坏得多** —— 少接只是少赚，违约是倒扣。`,
+
+      `【税】所得税 ${pct(r.tax.incomeTaxRate)}，亏损不交税`
+      + `${r.tax.lossCarryForward ? '，亏损可结转抵未来的利润' : ''}。`,
     ].join('\n');
   },
 
+  /**
+   * 常见死法。**这一段比任何参数都值钱。**
+   *
+   * 它对应 04 号文档里那几条反复出现的、每一届学生都会踩一遍的错误。
+   * 写给模型的理由和写给学生的一样：这些错误的共同点是**当场看起来完全合理**，
+   * 要到两三个季度之后才以「现金断了」或者「交不出货」的形式爆出来。
+   * 一个只做单步推理的决策者必然会踩，除非有人提前把因果链讲给它。
+   */
+  traps: (r: Rules): string =>
+    [
+      '【前人踩过的坑，一条都别再踩】',
+      `1. **接单超过产能。**这是头号死法。订货会上一格一格地发牌，很容易不知不觉攒下`
+      + `远超产能的订单，年末一起违约。定 maxTotalQty 之前先算「到交货期之前我能造几个」。`,
+      `2. **忘了原料提前期。**下单当季不到货（见上）。第 ${r.global.quartersPerYear} 季才想起来备料，`
+      + `那批货这一年就交不出去了。`,
+      `3. **只看利润不看现金。**账面盈利而现金断流照样出局：收入要等账期，`
+      + `而管理费、维护费、工资、利息是当季就付的。**看的是现金日历，不是利润表。**`,
+      `4. **市场开拓和 ISO 投晚了。**只能第 ${r.marketDevelopment.onlyInQuarter} 季投、一年 `
+      + `${r.marketDevelopment.maxPhasesPerYear} 期、年末换证明年才能用。`
+      + `想在第 N 年用上一个要 K 期的资格，第 N−K 年就得开始投。到了后面几年再开始，纯属白花钱。`,
+      `5. **最后一年还在做长线投入。**产线、研发、市场开拓在最后一两年投下去，`
+      + `根本来不及产生收入，只会同时减少现金和权益。越靠后越应该把钱变成**已交付的订单**。`,
+      `6. **广告费投了却拿不到单。**投放低于 ${W(r.orderMeeting.minAdSpendToParticipateFen)} 的格子`
+      + `连参选资格都没有，钱照扣；没有该市场准入的格子同理。**宁可少投几格、每格投够。**`,
+    ].join('\n'),
+
+  /**
+   * 性格。★ 不写形容词，写**可执行的取值倾向** —— 「保守」是一句评价，
+   * 「负债别超过权益、maxTotalQty 按九成产能定」才是一条能照着做的指令。
+   *
+   * 单人对战局里每个 AI 各拿一种（见 `server/room.ts` 的 `setPersona`）：
+   * 全给同一种的话，几个对手会给出几乎一样的规划和投放表，
+   * 「五个对手」实际上只有一个对手，重复了五遍。
+   */
   persona: {
-    cautious: '你的风格是**保守**：现金安全第一，宁可少接单也不让现金断流，负债尽量低。',
-    balanced: '你的风格是**均衡**：在产能、订单和现金之间求平衡，不赌单一路线。',
-    aggressive: '你的风格是**激进**：敢借钱扩产能、敢抢高价市场，接受更高的违约与断流风险。',
+    cautious:
+      '你的风格是**保守**。具体到取值：负债尽量不超过所有者权益；'
+      + '订单总量按**九成产能**定，宁可让线闲着也不违约；'
+      + '优先本地/区域这些账期短、交货宽松的市场；广告费集中在少数几个有把握的格子。'
+      + '你相信「活到最后」本身就是一种成绩 —— 但记住：光守不攻，权益不会自己长。',
+    balanced:
+      '你的风格是**均衡**。具体到取值：负债控制在权益的一到两倍；'
+      + '订单总量按**满产能**定，留一点余量应付意外；'
+      + '每年推进一档市场或一张 ISO，不同时押多条线；'
+      + '广告费按各格的单价与竞争程度分配，高价格子多投一点。',
+    aggressive:
+      '你的风格是**激进**。具体到取值：敢把额度用到接近上限去建产能，因为产能是唯一能放大收入的东西；'
+      + '订单总量按**满产能再加一点**定，赌产线不出意外；'
+      + '优先高单价的外圈市场，尽早投市场开拓与 ISO 好在后面几年吃到高价单；'
+      + '广告费敢在关键格子压重注 —— 抢到第一顺位才挑得到大单。'
+      + '但你不是莽撞：**现金断流会直接出局**，所以每一笔扩张前先确认到交货期之前的现金日历是平的。',
   } satisfies { readonly [K in Persona]: string },
+
+  /**
+   * ★ 订货会到底怎么运作。**加厚这一段的收益最大。**
+   *
+   * 原来只告诉模型「第一轮不花钱、第二轮真扣钱」，而它真正要决定的是
+   * **每一格投多少**。不知道「广告费只决定挑单的先后顺序」这件事，
+   * 那个决定就只能靠猜 —— 而猜出来的投放表是这套 AI 打得弱的头号原因：
+   * 要么均匀撒到二十个格子（每格都排最后），要么全压一格（别的格子一张都拿不到）。
+   *
+   * 机制描述与 `engine/draft/meeting.ts` 逐条对应，参数从 `rules` 取。
+   */
+  meeting: (r: Rules, teamCount: number): string =>
+    [
+      '【订货会怎么运作 —— 看懂这一段，投放表才有的定】',
+      `· 订单按「市场 × 产品」摆成格子，每格放 ${teamCount} 张卡（= 参赛队数）。`
+      + `平均每队一张，所以**抢手的格子必然有人空手**。`,
+      `· 你在某一格能不能参选，两个条件缺一不可：该格广告费 ≥ `
+      + `${W(r.orderMeeting.minAdSpendToParticipateFen)}，**并且**你已经拿到该市场的准入。`
+      + `不满足就是投了也白投，钱照扣。`,
+      '· ★ **广告费不买订单，只买挑单的先后顺序。**同一格里按广告费从高到低排队，'
+      + '然后第 1 名挑一张 → 第 2 名挑一张 → …… → 回到第 1 名，直到这一格发完或者所有人都放弃。'
+      + '所以在一格里多投 1W 压过对手，效果等于**整整先挑一轮**；'
+      + '而在已经稳拿第一的格子上继续加码，一分钱都不多买。',
+      '· 平手时的裁决顺序：① 你在这个**市场**的广告费总额 → ② 上年权益**低者优先**（扶弱）→ ③ 掷骰。',
+      '· 格子的遍历顺序是**由内向外**（本地 → 国际），每个市场内 P1→P4。'
+      + '本地的单先被分完，所以只守本地的队会发现好单越来越少。',
+      `· 两轮制：**试探轮的投放不花钱、拿到的单也全部收回**，它唯一的作用是让你看见`
+      + `每格有几家在抢；**正式轮的钱真的扣，而且拿不到单也不退**。`,
+      '· 你给的 prefs 是「轮到你时按什么标准挑」：一格之内所有卡的单价相同，'
+      + '所以格内只比数量、账期、交货期。**maxTotalQty 是全场累计的闸**，它才是防违约的那道锁。',
+    ].join('\n'),
+
+  /**
+   * 订单卡的档位表。**从 `engine/draft/pool.ts` 的 `cardSpec` 现算，不抄第二遍。**
+   *
+   * 为什么值得给：越外圈的市场单价越高、量越大，但账期更长、交货更紧、可能要 ISO。
+   * 「要不要开拓国际市场」是这个游戏里最大的一个决策，而不给这张表的话，
+   * 模型只看得见单价 —— 于是它会一致地认为越外圈越好，那是错的。
+   */
+  cards: (r: Rules, year: number): string => {
+    const rows = MARKETS.map((m) => {
+      const s = cardSpec(m);
+      const rule = r.markets[m];
+      // ⚠️ 两件事都要说，缺一样这一行就没法用来做决定：
+      //    「哪一年才开始有单」和「准入要投几期」。只说前者，模型不知道该提前几年动手；
+      //    只说后者，它会往一个今年根本没有卡的市场上投广告
+      const access = rule.freeForLocalCompany ? '无需开拓' : `准入需连投 ${rule.phasesRequired} 期`;
+      const gate = year < rule.adUnlockYear ? `第 ${rule.adUnlockYear} 年才有单 · ${access}` : access;
+      const iso = s.isoOptions.length === 0 ? '无' : `${s.isoOptions.join('/')}（约 ${s.isoRate.num}/${s.isoRate.den} 的卡）`;
+      return (
+        `${MARKET_CN[m]}：单张 ${span(s.qtyMin, s.qtyMax)} 个 · 账期 ${span(s.termMin, s.termMax)} 季 · `
+        + `最晚交货第 ${span(s.deadlineMin, s.deadlineMax)} 季 · ISO 要求 ${iso} · ${gate}`
+      );
+    });
+    return ['【各市场的订单卡长什么样】越外圈：单价越高、量越大，但账期更长、交货更紧、可能点名要 ISO。', ...rows].join('\n');
+  },
 
   // ------------------------------------------------------ 三个调用点的任务说明
   task: {
-    planYear: (year: number, total: number) =>
-      `现在是第 ${year} 年年初（共 ${total} 年）。请给出今年的年度规划。`
-      + '⏳ 记住这一年做的投入，很多要到明年才见效 —— 越靠后的年份，长线投入越不划算。',
+    /**
+     * 年度规划。
+     *
+     * ★ 「越靠后越不该做长线投入」原来是一句形容词。这里把它换成**算术**：
+     *    把剩余年数直接算出来告诉它，并点名哪几类投入已经来不及了。
+     *    模型对「还剩 1 年」这个事实的反应，比对「越靠后越不划算」强得多。
+     */
+    planYear: (year: number, total: number, rules: Rules): string => {
+      const left = total - year + 1;
+      const horizon =
+        left <= 1
+          ? '⏳ **这是最后一年**：市场开拓、ISO、新研发、新产线全部来不及产生收入了，'
+            + '钱应当全部用在「把手上的单造出来交掉、把应收收回来」上。'
+          : left === 2
+            ? `⏳ **只剩 ${left} 年**：今年投的市场准入/ISO 明年才能用（还赶得上最后一年），`
+              + `而安装期长的产线要算清楚装完还剩几个季度能干活。`
+            : `⏳ 还剩 ${left} 年。今年是仍然值得做长线投入的年份 —— `
+              + `市场准入要投 ${rules.markets.international.phasesRequired} 期才够到最外圈，现在不开始就来不及。`;
+      return `现在是第 ${year} 年年初（共 ${total} 年）。请给出今年的年度规划。\n${horizon}`;
+    },
     bidTrial:
-      '现在是订货会**第一轮（试探轮）**：这一轮的投放**不花钱**，只用来看别队想抢哪几格。'
+      '现在是订货会**第一轮（试探轮）**。这一轮的投放**不花钱、拿到的单也会全部收回**，'
+      + '它唯一的作用是探出每一格有几家在抢。'
+      + '所以这一轮该按你**真实想要**的分布去投 —— 投得和真实意图差太远，探回来的热度就没有参考价值。'
       + '请给出你的试探投放和选单偏好。',
     bidReal:
-      '现在是订货会**第二轮（正式轮）**：这一轮的钱**真的会扣**，而且选不到单也不退。'
-      + '下面是试探轮的结果，据此调整。',
+      '现在是订货会**第二轮（正式轮）**：这一轮的钱**真的会扣**，而且拿不到单也不退。'
+      + '下面是试探轮探出来的热度，据此调整 —— '
+      + '`contenders` 多的格子要么加码压过去、要么干脆让出来（钱花在挤不进去的格子上是纯亏）；'
+      + '`unsold` 大于 0 的格子说明没人要，投最低门槛就能捡。',
     review: (year: number, quarter: number) =>
       `现在是第 ${year} 年第 ${quarter} 季结束。回顾一下：本季的执行和年初规划有没有偏差，`
       + '接下来一季要不要调整。只给需要改的地方。',

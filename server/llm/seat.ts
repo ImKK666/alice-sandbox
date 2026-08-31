@@ -85,6 +85,76 @@ export function anonymize(obs: Observation): Observation {
 
 const toW = (fen: number): number => fen / FEN_PER_W;
 
+// ----------------------------------------------------------------- 替它算好的几个数
+//
+// ★ 这一小节是「AI 不够强大」那次反馈的一半答案（另一半在 prompt.ts）。
+//
+// 模型完全有能力自己从 lines / orders / loans 推出这几个数，问题是它**每次都要重推
+// 一遍**，而推错一次的表现就是「接了做不出来的单」—— 04 号文档里那条头号死法。
+// 把这几个数算好一起送过去，等于把「开会前先在纸上算一遍」这件事变成默认动作。
+//
+// ⚠️ 全部是**数字**，不是新的自由文本 —— 「速报里的每个字符串都必须是引擎的 id」
+//    那条测试因此仍然成立，而且仍然守得住。
+
+/** 一条线满负荷一年出几个 */
+function perYear(type: string, rules: Rules): number {
+  const line = rules.lines[type as keyof Rules['lines']];
+  if (line === undefined || line.productionQuarters <= 0) return 0;
+  return (rules.global.quartersPerYear / line.productionQuarters) * rules.lineRules.batchSizePerLine;
+}
+
+/**
+ * 从现在到年底还能造出几个。
+ *
+ * 判据是**剩余季数**：已建成的线按整段剩余季算，还在装的线要先扣掉装完所需的季数。
+ * 这里有意**不看原料**（那要按品种逐个推，且模型手上就有 materials/incoming）——
+ * 给一个「产线上限」比给一个揉了太多假设的数更有用，也更不容易误导。
+ */
+function capacityLeft(obs: Observation, rules: Rules): number {
+  const q = rules.global.quartersPerYear;
+  // 年初（phase 不是 quarter）时整年都还在；季中则从当前季算起
+  const quartersLeft = obs.phase === 'quarter' ? q - obs.quarter + 1 : q;
+  let total = 0;
+  for (const line of obs.self.lines) {
+    const rate = perYear(line.type, rules) / q; // 个/季
+    const installLeft = Math.max(0, line.installTotalPhases - line.installPaidPhases);
+    total += Math.max(0, quartersLeft - installLeft) * rate;
+  }
+  return Math.floor(total);
+}
+
+/** 已经接下、还没交货也没作废的总量（按产品分） */
+function owedByProduct(obs: Observation): { readonly [K in ProductId]: number } {
+  const out: Record<string, number> = {};
+  for (const p of PRODUCTS) out[p] = 0;
+  for (const o of obs.self.orders) {
+    if (o.deliveredQuarter !== 0 || o.defaulted) continue;
+    out[o.product] = (out[o.product] ?? 0) + o.qty;
+  }
+  return out as { readonly [K in ProductId]: number };
+}
+
+/** 还能借多少：上年年末权益 × 倍数 − 已借。与 `engine/steps` 里那道闸同一个口径 */
+function creditLeftFen(obs: Observation, rules: Rules): number {
+  const borrowed = obs.self.loans.reduce((sum, l) => sum + l.principalFen, 0);
+  return Math.max(0, obs.self.priorYearEquityFen * rules.loans.creditLimitMultiplier - borrowed);
+}
+
+/** 今年剩下的固定开销：管理费 + 产线年维护 + 租来的厂房的租金 */
+function fixedCostFen(obs: Observation, rules: Rules): number {
+  const q = rules.global.quartersPerYear;
+  const quartersLeft = obs.phase === 'quarter' ? q - obs.quarter + 1 : q;
+  const admin = rules.global.adminFeePerQuarterFen * quartersLeft;
+  const upkeep = obs.self.lines.reduce(
+    (sum, l) => sum + (rules.lines[l.type as keyof Rules['lines']]?.maintenancePerYearFen ?? 0),
+    0,
+  );
+  const rent = obs.self.factories
+    .filter((f) => !f.owned)
+    .reduce((sum, f) => sum + rules.factories[f.type].rentPerYearFen, 0);
+  return admin + upkeep + rent;
+}
+
 /**
  * 发给模型的那一份。**金额一律 W** —— 让模型自己去除 100 是白送错误率。
  *
@@ -97,6 +167,10 @@ export type Brief = ReturnType<typeof brief>;
 export function brief(raw: Observation, rules: Rules) {
   const obs = anonymize(raw);
   const s = obs.self;
+  const owed = owedByProduct(obs);
+  const owedQty = PRODUCTS.reduce((sum, p) => sum + owed[p], 0);
+  const capacity = capacityLeft(obs, rules);
+  const slots = s.factories.reduce((sum, f) => sum + rules.factories[f.type].lineCapacity, 0);
   return {
     you: s.name,
     year: obs.year,
@@ -158,6 +232,16 @@ export function brief(raw: Observation, rules: Rules) {
     unlockedMarkets: [...obs.unlockedMarkets],
     // 别家：只有代号和破没破产。这两样全班都知道（04 §退出机制是公开事件）
     rivals: obs.rivals.map((r) => ({ code: r.name, bankrupt: r.bankrupt })),
+
+    // ★ 替它算好的那几个数。说明在 `prompt.ts` 的 `P.obs.legend` 里，与这里一一对应
+    capacityLeft: capacity,
+    owedQty,
+    owedByProduct: owed,
+    freeCapacity: capacity - owedQty,
+    creditLeftW: toW(creditLeftFen(obs, rules)),
+    fixedCostW: toW(fixedCostFen(obs, rules)),
+    lineSlots: Math.min(slots, rules.maxLineSlots),
+    lineSlotsFree: Math.max(0, Math.min(slots, rules.maxLineSlots) - s.lines.length),
   };
 }
 
@@ -200,8 +284,68 @@ export type Asked<T> = {
   readonly call: Call<T>;
 };
 
-function systemFor(deps: AskDeps): string {
-  return [P.role, P.persona[deps.persona], P.anonymityNote, P.rules(deps.rules)].join('\n\n');
+/**
+ * 系统提示。
+ *
+ * ⚠️ **只放两次调用都用得上的东西。**订货会的机制（`P.meeting`）和订单卡档位表
+ *    （`P.cards`）只在出价那一次有意义，放进这里等于在每次年度规划时也发一遍 ——
+ *    既费 token，又会把模型的注意力从「今年建几条线」拽到广告费上去。
+ */
+function systemFor(rules: Rules, persona: Persona): string {
+  return [P.role, P.persona[persona], P.anonymityNote, P.rules(rules), P.traps(rules)].join('\n\n');
+}
+
+/** 说给模型听的一整条话。`system` 是身份与规则，`user` 是这一次要它做的决定 */
+export type Prompt = { readonly system: string; readonly user: string };
+
+/**
+ * ★ 拼 prompt 的**唯一**一处，而且是导出的。
+ *
+ * 导出不是为了复用，是为了**看得见**：使用者要调 prompt，就得先能读到模型
+ * 实际收到的是什么。`tools/show-prompt.mjs` 直接打印这两个函数的返回值，
+ * 于是「改一句话 → 看它长什么样」是一次命令，而不是加一行 console.log 再删掉。
+ *
+ * 与之配套的纪律：`askPlan`/`askBid` **只准从这里取 prompt**。
+ * 各自现拼一份的话，工具打印的就不是真正发出去的那一份 —— 那种工具比没有更坏。
+ */
+export function planPrompt(rules: Rules, persona: Persona, obs: Observation): Prompt {
+  return {
+    system: systemFor(rules, persona),
+    user: [
+      P.task.planYear(obs.year, obs.totalYears, rules),
+      // 各市场的档位表也给规划用：「今年开拓哪个市场」这个决定，
+      // 光看单价会一致地得出「越外圈越好」，而那是错的 —— 外圈账期更长、交货更紧
+      P.cards(rules, obs.year),
+      P.obs.legend,
+      JSON.stringify(brief(obs, rules)),
+    ].join('\n'),
+  };
+}
+
+export function bidPrompt(
+  rules: Rules,
+  persona: Persona,
+  obs: Observation,
+  plan: YearPlan,
+  trial: TrialFeedback | null,
+): Prompt {
+  // 能投的格 = 本年度广告表已解锁 ∩ 自己已拿到准入。与 rule-bot.ts 同一条口径
+  const markets = obs.unlockedMarkets.filter((m) => obs.self.marketAccess.includes(m));
+  const parts: string[] = [
+    trial === null ? P.task.bidTrial : P.task.bidReal,
+    // ★ 订货会的机制**只在这一次调用里发**。不知道「广告费只买挑单顺序」，
+    //   投放表就只能靠猜 —— 那是这套 AI 打得弱的头号原因
+    P.meeting(rules, obs.rivals.length + 1),
+    P.cards(rules, obs.year),
+  ];
+  if (markets.length === 0) {
+    parts.push(P.obs.noCells);
+  } else {
+    parts.push(P.obs.prices, priceTable(obs, markets));
+  }
+  if (trial !== null) parts.push(P.obs.heat, heatTable(trial));
+  parts.push(P.obs.legend, JSON.stringify({ ...brief(obs, rules), plan }));
+  return { system: systemFor(rules, persona), user: parts.join('\n') };
 }
 
 /**
@@ -231,12 +375,7 @@ export async function askPlan(
 ): Promise<Asked<YearPlan>> {
   let reason = '';
   const call = await deps.client.generate<YearPlan>({
-    system: systemFor(deps),
-    user: [
-      P.task.planYear(obs.year, obs.totalYears),
-      P.obs.legend,
-      JSON.stringify(brief(obs, deps.rules)),
-    ].join('\n'),
+    ...planPrompt(deps.rules, deps.persona, obs),
     schema: YEAR_PLAN_SCHEMA,
     ...(deps.onAlive === undefined ? {} : { onAlive: deps.onAlive }),
     // 理由不进 `YearPlan`（那是引擎的类型），所以在校验的同时顺手抠出来。
@@ -256,21 +395,9 @@ export async function askBid(
   trial: TrialFeedback | null,
   fallback: Bid,
 ): Promise<Asked<Bid>> {
-  // 能投的格 = 本年度广告表已解锁 ∩ 自己已拿到准入。与 rule-bot.ts 同一条口径
-  const markets = obs.unlockedMarkets.filter((m) => obs.self.marketAccess.includes(m));
-  const parts: string[] = [trial === null ? P.task.bidTrial : P.task.bidReal];
-  if (markets.length === 0) {
-    parts.push(P.obs.noCells);
-  } else {
-    parts.push(P.obs.prices, priceTable(obs, markets));
-  }
-  if (trial !== null) parts.push(P.obs.heat, heatTable(trial));
-  parts.push(P.obs.legend, JSON.stringify({ ...brief(obs, deps.rules), plan }));
-
   let reason = '';
   const call = await deps.client.generate<Bid>({
-    system: systemFor(deps),
-    user: parts.join('\n'),
+    ...bidPrompt(deps.rules, deps.persona, obs, plan, trial),
     schema: BID_SCHEMA,
     ...(deps.onAlive === undefined ? {} : { onAlive: deps.onAlive }),
     check: (input: unknown): Checked<Bid> => {

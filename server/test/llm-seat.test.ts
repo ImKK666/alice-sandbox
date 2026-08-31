@@ -12,8 +12,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { apply, advanceTo } from '../../engine/apply.ts';
+import { cardSpec } from '../../engine/draft/pool.ts';
 import { RULES } from '../../engine/rules.ts';
+import type { Observation } from '../../engine/redact.ts';
 import { redactFor } from '../../engine/redact.ts';
+import { MARKETS, PRODUCTS } from '../../engine/structure.ts';
+import { P } from '../llm/prompt.ts';
 import { createRuleBot } from '../../engine/seats/rule-bot.ts';
 import { DEV_SESSION, withOverrides } from '../../engine/session.ts';
 import { canonicalize } from '../../engine/snapshot.ts';
@@ -570,3 +574,185 @@ async function flush(bridge: { inFlight(): number }): Promise<void> {
   }
   assert.equal(bridge.inFlight(), 0, '还有请求没跑完，测试的断言会看到半截状态');
 }
+
+// ============================================================================
+// ⑧ 说给模型听的话：数字必须跟着规则走，替它算的数必须算对
+// ============================================================================
+//
+// ┌────────────────────────────────────────────────────────────────────┐
+// │ 使用者的反馈是**「感觉现在不够强大」**，改法有两半：                 │
+// │   ① prompt 里补上真正决定胜负的那几段算术（订货会机制、产能、地平线）│
+// │   ② 速报里替它把三个数算好（还能造几个 / 已经欠几个 / 还能借多少）   │
+// │                                                                    │
+// │ 两半各有一个失效方式，而且都**不会报错**：                          │
+// │   ① 有人把数字写死在 prompt 里 → 讲师改配置，模型按不存在的规则打   │
+// │   ② 替它算的数算错了 → 它照着一个错的上限接单，年末整批违约         │
+// │ 下面两组测试分别钉这两件事。                                        │
+// └────────────────────────────────────────────────────────────────────┘
+
+/** 把一个规则参数改掉，看说给模型的话跟不跟着变 */
+function twist(patch: (r: typeof RULES) => typeof RULES): typeof RULES {
+  return patch(RULES);
+}
+
+test('★ prompt 里的规则数字一个都不许写死 —— 改配置，说给模型的话必须跟着变', () => {
+  // 与 `tools/check-handbook.mjs` 是同一条纪律的两种形态：
+  // 学生手册是静态文本，只能靠一个检查器把它钉在配置上；
+  // prompt 是**函数**，所以可以直接反过来验 —— 换一份规则，输出必须不同。
+  const say = (r: typeof RULES): string =>
+    [P.rules(r), P.traps(r), P.meeting(r, 3), P.cards(r, 3), P.task.planYear(3, 6, r)].join('\n');
+  const base = say(RULES);
+
+  const cases: readonly (readonly [string, typeof RULES])[] = [
+    ['长贷利率', twist((r) => ({ ...r, loans: { ...r.loans, longTermRate: { num: 37, den: 100 } } }))],
+    ['贷款额度倍数', twist((r) => ({ ...r, loans: { ...r.loans, creditLimitMultiplier: 7 } }))],
+    ['起借额', twist((r) => ({ ...r, loans: { ...r.loans, minAmountFen: 4300 } }))],
+    ['违约罚率', twist((r) => ({ ...r, penalties: { ...r.penalties, orderDefaultRate: { num: 41, den: 100 } } }))],
+    ['贴现率', twist((r) => ({ ...r, receivables: { ...r.receivables, discountRate: { num: 13, den: 100 } } }))],
+    ['所得税', twist((r) => ({ ...r, tax: { ...r.tax, incomeTaxRate: { num: 29, den: 100 } } }))],
+    ['管理费', twist((r) => ({ ...r, global: { ...r.global, adminFeePerQuarterFen: 700 } }))],
+    ['开局现金', twist((r) => ({ ...r, global: { ...r.global, initialCashFen: 12_300 } }))],
+    ['紧急采购倍数', twist((r) => ({ ...r, emergencyPurchase: { ...r.emergencyPurchase, priceMultiplier: 5 } }))],
+    ['参选门槛', twist((r) => ({ ...r, orderMeeting: { ...r.orderMeeting, minAdSpendToParticipateFen: 4700 } }))],
+    ['一次产几个', twist((r) => ({ ...r, lineRules: { ...r.lineRules, batchSizePerLine: 3 } }))],
+    ['线位上限', twist((r) => ({ ...r, maxLineSlots: 17 }))],
+    ['国际市场要几期', twist((r) => ({
+      ...r,
+      markets: { ...r.markets, international: { ...r.markets.international, phasesRequired: 9 } },
+    }))],
+    ['市场开拓在第几季', twist((r) => ({
+      ...r,
+      marketDevelopment: { ...r.marketDevelopment, onlyInQuarter: 2 },
+    }))],
+  ];
+
+  for (const [what, rules] of cases) {
+    assert.notEqual(say(rules), base, `改了「${what}」而说给模型的话一个字没变 —— 那个数是写死在 prompt 里的`);
+  }
+
+  // 再挑几个验**变对了没有**（只验「变了」的话，写死成另一个常量也能骗过去）
+  const twisted = twist((r) => ({
+    ...r,
+    loans: { ...r.loans, longTermRate: { num: 37, den: 100 }, creditLimitMultiplier: 7 },
+    penalties: { ...r.penalties, orderDefaultRate: { num: 41, den: 100 } },
+    orderMeeting: { ...r.orderMeeting, minAdSpendToParticipateFen: 4700 },
+    maxLineSlots: 17,
+  }));
+  const text = say(twisted);
+  for (const snippet of ['长贷年息 37%', '× 7 − 已借', '罚 41%', '≥ 47W', '最多 17 个线位']) {
+    assert.ok(text.includes(snippet), `说给模型的话里找不到「${snippet}」`);
+  }
+  // 旧值必须**消失**，不是新旧并存
+  for (const stale of ['长贷年息 10%', '× 3 − 已借', '罚 20%']) {
+    assert.ok(!text.includes(stale), `改完配置之后，旧值「${stale}」还留在 prompt 里`);
+  }
+});
+
+test('订单卡档位表与引擎的 cardSpec 逐条对上 —— 这张表不在 rules 里，只能这么钉', () => {
+  const table = P.cards(RULES, RULES.global.years);
+  for (const market of MARKETS) {
+    const s = cardSpec(market);
+    const want = s.qtyMin === s.qtyMax ? `单张 ${s.qtyMin} 个` : `单张 ${s.qtyMin}~${s.qtyMax} 个`;
+    assert.ok(table.includes(want), `${market} 的数量档位对不上：应当是「${want}」`);
+  }
+});
+
+test('订货会那一段必须说清「广告费买的是挑单顺序」—— 不说这句，投放表只能靠猜', () => {
+  // 这是这套 AI 原来打得弱的头号原因：不知道广告费只决定先后顺序，
+  // 模型要么均匀撒到二十个格子（每格都排最后），要么全压一格（别的格子一张不拿）。
+  const text = P.meeting(RULES, 6);
+  assert.ok(text.includes('挑单'), '没说广告费和挑单顺序的关系');
+  assert.ok(text.includes('6 张卡'), '没说每格几张卡 —— 队数变了这句要跟着变');
+  assert.notEqual(P.meeting(RULES, 6), P.meeting(RULES, 3), '队数没进这段话');
+});
+
+test('最后一年的规划任务要明说「长线投入来不及了」', () => {
+  const last = P.task.planYear(RULES.global.years, RULES.global.years, RULES);
+  const early = P.task.planYear(1, RULES.global.years, RULES);
+  assert.ok(last.includes('最后一年'));
+  assert.notEqual(last, early, '第 1 年和最后一年给的是同一句话 —— 那这句话等于没说');
+});
+
+// ---------------------------------------------------------------- 替它算的数
+
+/** 手工拼一份观测：只动产线，别的照抄真实开局 */
+function withLines(lines: readonly { type: string; installLeft: number }[], quarter = 0) {
+  const base = observation('S1');
+  const built: Observation['self']['lines'] = lines.map((l, i) => ({
+    id: 100 + i,
+    type: l.type as never,
+    factoryId: 1,
+    product: 'P1' as const,
+    installPaidPhases: 0,
+    installTotalPhases: l.installLeft,
+    built: l.installLeft === 0,
+    builtYear: 1,
+    costFen: 0,
+    accumDepFen: 0,
+    inProgress: null,
+  }));
+  return quarter === 0
+    ? { ...base, self: { ...base.self, lines: built } }
+    : { ...base, phase: 'quarter' as const, quarter, self: { ...base.self, lines: built } };
+}
+
+test('★ capacityLeft 算的是「到年底还能造几个」—— 手算一遍对上', () => {
+  // 自动线每 1 季出 1 个 → 满负荷 4 个/年；柔性线同样 4 个/年，但这一条还要装 2 季。
+  // 年初（还剩 4 季）：4 + 4 + (4−2)×1 = 10
+  const obs = withLines([
+    { type: 'automatic', installLeft: 0 },
+    { type: 'automatic', installLeft: 0 },
+    { type: 'flexible', installLeft: 2 },
+  ]);
+  assert.equal(brief(obs, RULES).capacityLeft, 10);
+
+  // 手工线每 2 季出 1 个 → 满负荷 2 个/年
+  assert.equal(brief(withLines([{ type: 'manual', installLeft: 0 }]), RULES).capacityLeft, 2);
+  // 一条线都没有 → 0。开局就是这个状态，而它恰恰是最容易乱接单的时候
+  assert.equal(brief(withLines([]), RULES).capacityLeft, 0);
+});
+
+test('★ 季度越靠后，capacityLeft 越小 —— 第 4 季才想起来接单是来不及的', () => {
+  const lines = [{ type: 'automatic', installLeft: 0 }, { type: 'automatic', installLeft: 0 }];
+  const at = (q: number): number => brief(withLines(lines, q), RULES).capacityLeft;
+  assert.equal(at(1), 8, '第 1 季还剩 4 季 → 2 条线 × 4');
+  assert.equal(at(4), 2, '第 4 季只剩 1 季 → 2 条线 × 1');
+  assert.ok(at(1) > at(2) && at(2) > at(3) && at(3) > at(4));
+});
+
+test('★ freeCapacity = 还能造的 − 已经欠的，为负就是已经超接了', () => {
+  const obs = withLines([{ type: 'automatic', installLeft: 0 }]);
+  const b = brief(obs, RULES);
+  assert.equal(b.freeCapacity, b.capacityLeft - b.owedQty, 'maxTotalQty 的直接依据，这条恒等式不能破');
+  // 开局那两张赠单就是「已经欠着的」—— 一条线都没有的时候它必然是负的
+  const naked = brief(withLines([]), RULES);
+  assert.ok(naked.owedQty > 0, '开局的赠单没算进 owedQty');
+  assert.ok(naked.freeCapacity < 0, '一条线都没有却显示还能接单');
+  assert.equal(PRODUCTS.reduce((s, p) => s + naked.owedByProduct[p], 0), naked.owedQty);
+});
+
+test('creditLeftW / fixedCostW 跟着规则走，不写死', () => {
+  const obs = withLines([{ type: 'automatic', installLeft: 0 }]);
+  const b = brief(obs, RULES);
+  // 开局没有上年权益，也就借不了钱 —— 第一年的长贷额度是 0，这一条常被误会
+  assert.equal(b.creditLeftW, (obs.self.priorYearEquityFen / 100) * RULES.loans.creditLimitMultiplier);
+  const doubled = { ...RULES, loans: { ...RULES.loans, creditLimitMultiplier: RULES.loans.creditLimitMultiplier * 2 } };
+  assert.equal(brief(obs, doubled).creditLeftW, b.creditLeftW * 2);
+
+  // 固定开销：管理费 × 4 季 + 这条自动线的年维护（开局的厂房是租的，租金也算）
+  const rent = obs.self.factories.filter((f) => !f.owned).reduce((s, f) => s + RULES.factories[f.type].rentPerYearFen, 0);
+  const want =
+    RULES.global.adminFeePerQuarterFen * RULES.global.quartersPerYear + RULES.lines.automatic.maintenancePerYearFen + rent;
+  assert.equal(b.fixedCostW, want / 100);
+});
+
+test('★ 替它算的那几个数一个字符串都不引入 —— 脱敏那条防线不能被绕过', () => {
+  // 第 ① 节那条「速报里每个字符串都必须是引擎的 id」是白名单式的。
+  // 加派生字段时最容易犯的错是顺手塞一句人话进去（「产能紧张」之类），
+  // 而那句话会跟着 prompt 一路发出去。这里再钉一次，只针对新加的那几个字段。
+  const b = brief(withLines([{ type: 'automatic', installLeft: 0 }]), RULES);
+  for (const key of ['capacityLeft', 'owedQty', 'freeCapacity', 'creditLeftW', 'fixedCostW', 'lineSlots', 'lineSlotsFree'] as const) {
+    assert.equal(typeof b[key], 'number', `${key} 不是数字`);
+  }
+  for (const p of PRODUCTS) assert.equal(typeof b.owedByProduct[p], 'number');
+});

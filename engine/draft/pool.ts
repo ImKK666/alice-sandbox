@@ -117,7 +117,7 @@ export function buildOrderPool(
 //    而且「二选一即可」会让 ISO14000 在亚洲市场完全失去意义（谁都先考便宜的 9000）。
 //    ISO 期数本来就是 04 §2-6 的补设，这条一并按补设处理，可改。
 
-type CardSpec = {
+export type CardSpec = {
   qtyMin: number;
   qtyMax: number;
   termMin: number;
@@ -128,7 +128,15 @@ type CardSpec = {
   isoRate: { num: number; den: number };
 };
 
-function cardSpec(market: MarketId): CardSpec {
+/**
+ * 一个市场的卡面档位。
+ *
+ * ⚠️ 导出是给**说给模型听的话**用的（`server/llm/prompt.ts`）：那边要把这张表
+ *    原样讲给 AI 席位听，而 D8 的纪律是「规则数字一律从引擎里取，不许抄第二遍」。
+ *    抄一遍的后果不是写错，是**过期** —— 改了这里而 prompt 里还是旧的，
+ *    模型会按一套不存在的规则做决策，且没有任何报错。
+ */
+export function cardSpec(market: MarketId): CardSpec {
   if (market === 'local') {
     return { qtyMin: 1, qtyMax: 2, termMin: 1, termMax: 1, deadlineMin: 4, deadlineMax: 4, isoOptions: [], isoRate: { num: 0, den: 1 } };
   }
