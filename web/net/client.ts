@@ -26,6 +26,7 @@ import type {
   RoomInfo,
   RoomListEntry,
   SeatSummary,
+  SoloInfo,
   SoloResponse,
   SubmitResponse,
   WireQueued,
@@ -119,6 +120,23 @@ export async function joinRoom(
     }),
   });
   return (await res.json()) as JoinResponse;
+}
+
+/**
+ * 开局**之前**先问一句：这局能不能开、对手是谁在下。
+ *
+ * ⚠️ 有这一趟是被一个真 bug 逼出来的：「对手是规则机器人」这句提示原来写在
+ *    开局响应里，而拿到响应的下一行就跳进游戏了 —— 那句话**一帧都没出现过**。
+ *    诚实告知写了等于没写，所以它必须在点按钮之前就摆在屏幕上。
+ */
+export async function soloInfo(): Promise<SoloInfo | null> {
+  try {
+    const res = await fetch('/api/solo');
+    if (!res.ok) return null;
+    return (await res.json()) as SoloInfo;
+  } catch {
+    return null;
+  }
 }
 
 /**

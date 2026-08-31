@@ -19,9 +19,9 @@ import { useEffect, useState } from 'react';
 
 import { Rich } from '../components/Rich.tsx';
 import { T } from '../i18n/text.ts';
-import type { JoinErrorCode, RoomListEntry, SeatSummary } from '../../server/protocol.ts';
+import type { JoinErrorCode, RoomListEntry, SeatSummary, SoloInfo } from '../../server/protocol.ts';
 import { SOLO_MIN_TEAMS } from '../../server/protocol.ts';
-import { createRoom, hostLogin, joinRoom, listRooms, startSolo } from './client.ts';
+import { createRoom, hostLogin, joinRoom, listRooms, soloInfo, startSolo } from './client.ts';
 import { LlmPanel } from './LlmPanel.tsx';
 
 /** 席位上限。与服务端 `S.seats.defaults` 的长度一致 —— 那边也按同一个数夹 */
@@ -88,8 +88,22 @@ export function SoloStart(props: {
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<keyof typeof T.net.solo.errors | null>(null);
-  /** 服务端如实告知的「对手是谁在下」。开局前不知道，所以是 null */
-  const [ai, setAi] = useState<'llm' | 'rule' | null>(null);
+  /**
+   * ★ 「对手是谁在下」必须在**点开局之前**问清楚。
+   *
+   * 这一段原来写成「拿开局的响应来显示」，而拿到响应的下一行就 `onJoined()`
+   * 跳进游戏了 —— 那句话在屏幕上**一帧都没出现过**。诚实告知写了等于没写。
+   */
+  const [info, setInfo] = useState<SoloInfo | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void soloInfo().then((got) => {
+      if (!cancelled) setInfo(got);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const go = async (): Promise<void> => {
     setBusy(true);
@@ -100,7 +114,6 @@ export function SoloStart(props: {
       setError(res.code);
       return;
     }
-    setAi(res.ai);
     props.onJoined(res.seatId, res.seatToken);
   };
 
@@ -135,9 +148,9 @@ export function SoloStart(props: {
           <span className="hint">{T.net.solo.nameHint}</span>
         </div>
 
-        {ai !== null && (
+        {info !== null && (
           <div className="empty-state">
-            <Rich text={ai === 'llm' ? T.net.solo.aiLlm : T.net.solo.aiRule} />
+            <Rich text={info.ai === 'llm' ? T.net.solo.aiLlm : T.net.solo.aiRule} />
           </div>
         )}
         {error !== null && (
@@ -147,7 +160,7 @@ export function SoloStart(props: {
         )}
 
         <div className="row">
-          <button className="primary" onClick={() => void go()} disabled={busy}>
+          <button className="primary" onClick={() => void go()} disabled={busy || info?.enabled === false}>
             {busy ? T.net.solo.starting : T.net.solo.start}
           </button>
           <button onClick={props.onBack}>{T.common.back}</button>

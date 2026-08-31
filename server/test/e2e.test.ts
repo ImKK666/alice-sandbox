@@ -19,7 +19,7 @@ import { canonicalize } from '../../engine/snapshot.ts';
 import type { LedgerEvent } from '../../engine/types.ts';
 import { manualClock, type ManualClock } from '../clock.ts';
 import { serve, type Hub } from '../hub.ts';
-import type { Frame, HostCommand, JoinResponse, SoloResponse } from '../protocol.ts';
+import type { Frame, HostCommand, JoinResponse, SoloInfo, SoloResponse } from '../protocol.ts';
 import { SOLO_MIN_TEAMS } from '../protocol.ts';
 import { currentGroup, roomInfo } from '../room.ts';
 
@@ -1097,6 +1097,56 @@ test('★ 单人对战：挑单不挂倒计时 —— 课堂上那 20 秒是为�
     const body = (await (await post(hub.url(), '/api/solo', { protocol: 1, teams: 2 })).json()) as SoloResponse;
     assert.ok(body.ok);
     assert.equal(hub.registry().byCode(body.code)?.timings.turnTimeoutMs, 0);
+  } finally {
+    await hub.close();
+  }
+});
+
+test('★ 单人对战：「对手是谁在下」必须在开局**之前**问得到', async () => {
+  // 这一条守的是一个真 bug：那句提示原来只写在开局的响应里，
+  // 而拿到响应的下一行界面就跳进游戏了 —— 它在屏幕上一帧都没出现过。
+  // 诚实告知写了等于没写，所以判据是「开局之前这一趟问得出来」。
+  const hub = await soloHub({ soloMax: 3 });
+  try {
+    const info = (await (await fetch(`${hub.url()}/api/solo`)).json()) as SoloInfo;
+    assert.equal(info.enabled, true);
+    assert.equal(info.ai, 'rule', '没配 key 就该说是规则机器人');
+    assert.equal(info.slotsLeft, 3);
+    assert.equal(info.minTeams, SOLO_MIN_TEAMS);
+
+    // 开一局，名额要少一个 —— 否则「还能开几局」是个装饰
+    await post(hub.url(), '/api/solo', { protocol: 1, teams: 2 });
+    const after = (await (await fetch(`${hub.url()}/api/solo`)).json()) as SoloInfo;
+    assert.equal(after.slotsLeft, 2);
+  } finally {
+    await hub.close();
+  }
+
+  const off = await soloHub({ soloMax: 0 });
+  try {
+    const info = (await (await fetch(`${off.url()}/api/solo`)).json()) as SoloInfo;
+    assert.equal(info.enabled, false, '关掉了就该在按按钮之前说，而不是点了才报错');
+  } finally {
+    await off.close();
+  }
+});
+
+test('单人对战的探测端点里不含任何密钥线索', async () => {
+  // 它是公开的（学生打开页面就会请求），所以必须验一次「里面没有秘密」。
+  const hub = await soloHub({
+    llmTransport: async () => ({ status: 200, text: '{}' }),
+  });
+  try {
+    await post(hub.url(), '/api/host/llm', {
+      hostToken: hub.hostToken(),
+      patch: { baseUrl: 'https://secret-gw.example', apiKey: 'sk-super-secret', model: 'm' },
+    });
+    const raw = await (await fetch(`${hub.url()}/api/solo`)).text();
+    for (const leak of ['sk-super-secret', 'secret-gw', 'apiKey', 'baseUrl']) {
+      assert.ok(!raw.includes(leak), `探测端点里出现了「${leak}」`);
+    }
+    // 配好了就该如实说「对手是大模型」
+    assert.equal((JSON.parse(raw) as SoloInfo).ai, 'llm');
   } finally {
     await hub.close();
   }

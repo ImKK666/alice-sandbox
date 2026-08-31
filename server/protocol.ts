@@ -320,6 +320,26 @@ export type SoloRequest = {
   readonly name?: string;
 };
 
+/**
+ * `GET /api/solo` —— 开局**之前**先问一句「这局能不能开、对手是谁在下」。
+ *
+ * ⚠️ 有这个探测是被一个真 bug 逼出来的：原来「对手是规则机器人」这句提示写在
+ *    POST 的**响应**里，而拿到响应的下一行就 `onJoined()` 跳进游戏了 ——
+ *    那句话在屏幕上**一帧都没出现过**。诚实告知写了等于没写。
+ *
+ * 里面**没有任何秘密**：不说 key、不说网关、不说模型名，只回答两件事 ——
+ * 这台服务器开不开放这个模式，以及对手会不会由大模型驱动。所以它可以是公开的。
+ */
+export type SoloInfo = {
+  readonly enabled: boolean;
+  /** `llm` = 对手由大模型驱动；`rule` = 讲师还没配好，对手是规则机器人 */
+  readonly ai: 'llm' | 'rule';
+  /** 现在还能再开几局。0 = 满了 */
+  readonly slotsLeft: number;
+  readonly minTeams: number;
+  readonly maxTeams: number;
+};
+
 export type SoloResponse =
   | {
       readonly ok: true;

@@ -48,6 +48,7 @@ import type {
   LoginResponse,
   Persona,
   ProjectorView,
+  SoloInfo,
   SoloRequest,
   SoloResponse,
   SubmitRequest,
@@ -275,6 +276,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
     if (path === '/api/projector' && req.method === 'GET') return void handleProjector(req, res);
 
     if (path === '/api/solo' && req.method === 'POST') return void handleSolo(req, res);
+    if (path === '/api/solo' && req.method === 'GET') return void handleSoloInfo(res);
     if (path === '/api/join' && req.method === 'POST') return void handleJoin(req, res);
     if (path === '/api/stream' && req.method === 'GET') return void handleStream(req, res);
     if (path === '/api/submit' && req.method === 'POST') return void handleSubmit(req, res);
@@ -378,6 +380,23 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
   // 而没有讲师在旁边收拾它。
   const SOLO_PERSONAS: readonly Persona[] = ['aggressive', 'balanced', 'cautious'];
   const soloMax = opts.soloMax ?? 24;
+
+  /**
+   * 开局之前先问一句。**公开端点，但里面没有任何秘密**（见 protocol.ts 的 `SoloInfo`）。
+   *
+   * 它存在的唯一理由：「对手是规则机器人」这句话必须在**点开局之前**说，
+   * 而不是写在开局的响应里 —— 那时界面下一行就跳进游戏了，那句话一帧都不会出现。
+   */
+  const handleSoloInfo = (res: ServerResponse): void => {
+    registry.sweep(opts.roomIdleMs ?? 6 * 60 * 60 * 1000, opts.soloIdleMs ?? 30 * 60 * 1000);
+    sendJson(res, 200, {
+      enabled: soloMax > 0,
+      ai: llm.enabled('seat') ? 'llm' : 'rule',
+      slotsLeft: Math.max(0, soloMax - registry.soloCount()),
+      minTeams: SOLO_MIN_TEAMS,
+      maxTeams: DEFAULT_SEATS.length,
+    } satisfies SoloInfo);
+  };
 
   const handleSolo = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const body = await readJson<SoloRequest>(req);
