@@ -1,8 +1,13 @@
 {
-  "name": "sandbox",
+  "name": "alice-sandbox",
   "version": "0.1.0",
+  "description": "《企业经营模拟沙盘》电子版 —— 零运行时依赖的 TypeScript 实现：确定性规则引擎 + 联机课堂 + 单人对战 AI",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ImKK666/alice-sandbox.git"
+  },
   "private": true,
-  "description": "Alice · 大冒险 · 企业经营模拟沙盘电子版",
   "type": "module",
   "engines": {
     "node": ">=22.18"
@@ -19,14 +24,6 @@
     "smoke": "node engine/cli.ts --smoke",
     "ci": "./ci.sh"
   },
-  "//": [
-    "dependencies 恒为空 —— 引擎与服务端零运行时依赖（D8）。React / Vite 全在 devDependencies：",
-    "它们只在构建期存在，产物是打包好的静态文件。",
-    "",
-    "版本号一律**钉死**不带 ^ —— 07 号文档「构建工具链故意冻结，除非坏了否则不动」。",
-    "对一个人干一年的项目，「不变的构建工具」是特性不是缺点。"
-  ],
-  "dependencies": {},
   "devDependencies": {
     "@types/node": "22.20.1",
     "@types/react": "19.2.18",
@@ -37,5 +34,13 @@
     "react-dom": "19.2.8",
     "typescript": "6.0.3",
     "vite": "7.3.6"
-  }
+  },
+  "dependencies": {},
+  "//": [
+    "dependencies 恒为空 —— 引擎与服务端零运行时依赖（D8）。React / Vite 全在 devDependencies：",
+    "它们只在构建期存在，产物是打包好的静态文件。",
+    "",
+    "版本号一律**钉死**不带 ^ —— 07 号文档「构建工具链故意冻结，除非坏了否则不动」。",
+    "对一个人干一年的项目，「不变的构建工具」是特性不是缺点。"
+  ]
 }

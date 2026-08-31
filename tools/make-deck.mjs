@@ -40,6 +40,20 @@ const OUT = process.argv[2] ?? 'docs/Alice-大冒险-规则介绍.pptx';
 
 const w = (fen) => fen / 100;
 const pct = (rate) => `${(rate.num * 100) / rate.den}%`;
+/**
+ * 演示网址。**从环境变量来，仓库里只放一个占位符。**
+ *
+ * 这一页是要投给领导看的，所以它必须是**你这一台**的真实地址；
+ * 而仓库是公开的，把某个人的域名硬写进去既没必要也不礼貌。
+ * 两者的交点就是一个环境变量：
+ *
+ *     SITE_URL=https://你的域名 node tools/make-deck.mjs
+ *
+ * 不给就用占位符 —— 那样至少一眼看得出「这里该填你自己的」，
+ * 而不是印出别人的域名让人以为是笔误。
+ */
+const SITE = process.env.SITE_URL ?? 'https://game.example.com';
+
 const G = RULES.global;
 const CN = { local: '本地', regional: '区域', domestic: '国内', asian: '亚洲', international: '国际' };
 
@@ -206,7 +220,7 @@ const slides = [
     kicker: '进度', title: '现在的状态',
     sub: '已经在公网上跑着，可以现场演示',
     bullets: [
-      ['网址', 'https://game.example.com'],
+      ['网址', SITE],
       ['规模', `一个房间 6 支队伍 × 每队 5 个角色 = 30 人同场`],
       ['课时', `一节课约 1 个经营年度；${G.years} 年 ≈ 6~8 节课，可跨课时续打`],
       ['', ''],
@@ -270,7 +284,7 @@ const slides = [
   {
     kind: 'end',
     title: '现场演示',
-    sub: 'https://game.example.com',
+    sub: SITE,
     note: '学生打开网址、输房间码即可 · 讲师控台在同一个网址加 /?host=1',
   },
 ];
