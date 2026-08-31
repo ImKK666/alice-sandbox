@@ -400,13 +400,42 @@ export function LlmPanel({ hostToken }: LlmPanelProps): React.JSX.Element {
           </div>
           <div className="row">
             <label>
+              {L.thinking}
+              <select
+                value={view.thinkingBudget}
+                onChange={(e) => void apply({ thinkingBudget: Number(e.target.value) })}
+              >
+                <option value={-1}>{L.thinkingAuto}</option>
+                <option value={512}>{L.thinkingLow}</option>
+                <option value={0}>{L.thinkingOff}</option>
+              </select>
+            </label>
+            <span className="hint"><Rich text={L.thinkingHint} /></span>
+          </div>
+          {/* ★ 静默时限：使用者点名要的那一条。摆在总时限**前面**，
+              因为它才是平时会动的那个 */}
+          <div className="row">
+            <label>
+              {L.stall}
+              <input
+                type="number"
+                className="money"
+                style={{ width: '70px' }}
+                value={Math.round(view.stallMs / 1000)}
+                onChange={(e) => void apply({ stallMs: Math.max(1, Math.trunc(Number(e.target.value))) * 1000 })}
+              />
+            </label>
+            <span className="hint"><Rich text={L.stallHint} /></span>
+          </div>
+          <div className="row">
+            <label>
               {L.timeout}
               <input
                 type="number"
                 className="money"
                 style={{ width: '70px' }}
                 value={Math.round(view.timeoutMs / 1000)}
-                onChange={(e) => void apply({ timeoutMs: Math.max(1, Math.trunc(Number(e.target.value))) * 1000 })}
+                onChange={(e) => void apply({ timeoutMs: Math.max(0, Math.trunc(Number(e.target.value))) * 1000 })}
               />
             </label>
             <span className="hint">{L.timeoutHint}</span>

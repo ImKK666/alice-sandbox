@@ -731,13 +731,20 @@ function planFor(room: Room, seatId: string): YearPlan {
 // 真的网络调用在 `rooms.ts` 的 `pump()` 里发（那一层本来就有 I/O），
 // 答案回来时经 `settleLlmPlan/Bid` 写回来。
 //
-// ⚠️ **等待上限必须远小于模型的超时**（`LlmSettings.timeoutMs` 默认 20 秒）。
-//    课堂上让三十个人一起看着屏幕等 20 秒是不可接受的；而 6 秒之内没回来，
-//    RuleBot 那一份 0 毫秒就能给出，学生看不出区别（M7 验收第 3 条）。
-//    等待到点之后模型才回来的答案会被**丢掉**，不是补用 —— 见 `settle()`。
+// ⚠️ 等的判据是**「它还有没有在出东西」**，不是「等了多久」。
+//    使用者的裁定：慢就慢没事，时限无上限；60 秒一个字节都没来才回退。
+//    落地就是 `awaitLlm` 挂一条静默截止、`touchLlm` 每收到一块把它往后推。
+//    已经放弃之后模型才回来的答案会被**丢掉**，不是补用 —— 见 `settle()`。
 
-/** 等模型的上限。到点就用规则那份 */
-export const LLM_HOLD_MS = 6_000;
+/**
+ * 「多久没动静就不等了」的缺省值。**它是静默时限，不是总时限。**
+ *
+ * 使用者的裁定：**「慢就慢没事，时限无上限；60 秒内没返回（流式，包括思考）
+ * 就回退。」** 所以这个数不是「最多等 60 秒」，而是「60 秒里一个字节都没来」——
+ * 模型每吐一块（思考块也算），`touchLlm()` 就把它往后推 60 秒。
+ * 真正的值从讲师控台的设置来，这里只是没配时的兜底。
+ */
+export const LLM_HOLD_MS = 60_000;
 
 /** 现在还在等模型吗（过期的不算）。屏障合拢前问这一句 */
 export function llmHolding(room: Room, clock: Clock): boolean {
@@ -745,9 +752,30 @@ export function llmHolding(room: Room, clock: Clock): boolean {
 }
 
 /** 挂一个等待。同一个 (席位, tag) 只挂一次 —— 重复发起是调用方的 bug，这里挡住 */
-export function awaitLlm(room: Room, seatId: string, tag: string, clock: Clock): Room {
+export function awaitLlm(room: Room, seatId: string, tag: string, clock: Clock, ms = LLM_HOLD_MS): Room {
   if (room.llmWait.some((wUnit) => wUnit.seatId === seatId && wUnit.tag === tag)) return room;
-  return { ...room, llmWait: [...room.llmWait, { seatId, tag, until: deadlineIn(clock, LLM_HOLD_MS) }] };
+  return { ...room, llmWait: [...room.llmWait, { seatId, tag, until: deadlineIn(clock, ms) }] };
+}
+
+/**
+ * ★ 模型吐了一块 —— 把「还在等」的截止往后推。
+ *
+ * 这一个函数就是「慢不算故障、没声才算」的全部实现。
+ * 没有它，一次认真思考的调用（真机上量到 20 秒，思考块每 1.5 秒一块）
+ * 会在固定的等待上限到点时被判死，而它其实好好地活着。
+ *
+ * 摸不到那条等待（已经结算或已经过期）就什么都不做 —— 迟到的心跳不该
+ * 把一条已经放弃的等待复活，那会让屏障莫名其妙地又卡住。
+ */
+export function touchLlm(room: Room, seatId: string, tag: string, clock: Clock, ms = LLM_HOLD_MS): Room {
+  const mine = room.llmWait.find((wUnit) => wUnit.seatId === seatId && wUnit.tag === tag);
+  if (mine === undefined || expired(clock, mine.until)) return room;
+  return {
+    ...room,
+    llmWait: room.llmWait.map((wUnit) =>
+      wUnit.seatId === seatId && wUnit.tag === tag ? { ...wUnit, until: deadlineIn(clock, ms) } : wUnit,
+    ),
+  };
 }
 
 /**
@@ -948,7 +976,7 @@ export function submitAds(
 /** 广告全交齐了就开始挑单。这就是 D5 的**密封投放屏障** */
 function maybeStartSelection(room: Room, clock: Clock, timings: Timings): Room {
   if (room.draft !== null) return room;
-  // ★ 模型还在想就再等一下 —— 但最多 `LLM_HOLD_MS`，而不是模型的超时。
+  // ★ 模型还在想就继续等 —— 但只在它**还在出块**的时候（见 `touchLlm`）。
   //   这一处是接模型对课堂节奏的**全部**影响：一个没有托管席位的房间永远不进这个分支。
   if (llmHolding(room, clock)) return room;
   const round = room.draftRound;
@@ -1144,8 +1172,9 @@ export function tick(room: Room, clock: Clock, timings: Timings): { room: Room; 
 
     const due = expired(clock, next.groupDeadline);
     const anyoneSeated = next.seats.some((s) => s.token !== '' && s.controller === 'human');
-    // 组倒计时到点（`due`）**照推不误**：讲师定的节奏优先于模型。
-    // 只有「大家都交齐了、纯粹在等 AI」这一种情况才多等一会儿。
+    // 组倒计时到点（`due`）**照推不误**：讲师定的节奏优先于模型 ——
+    // 老师随时能点「别等了，推进本组」，那一条走的是 `forceGroup`，压根不看这里。
+    // 只有「大家都交齐了、纯粹在等 AI」这一种情况才继续等。
     const holding = llmHolding(next, clock);
     if ((barrierMet(next) && !holding && (anyoneSeated || allBots(next))) || due) {
       next = runGroup(next, clock, timings);

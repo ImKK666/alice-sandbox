@@ -56,7 +56,12 @@ export const DEFAULT_SETTINGS: LlmSettings = {
   model: '',
   keyPlacement: 'header',
   temperatureTenths: 7,
-  timeoutMs: 20_000,
+  // −1 = 让模型自己决定想多久。使用者的裁定：**慢就慢没事**
+  thinkingBudget: -1,
+  // ★ 总时长**不封顶**（0 = 不限）。判「死没死」用的是下面那条静默时限
+  timeoutMs: 0,
+  // 60 秒一个字节都没有 → 回退。只要还在出块（包括思考块）就继续等
+  stallMs: 60_000,
   // ★ 默认全开。使用者点名要这四个功能，配好 key 之后不该再让他一个个打开
   features: { seat: true, review: true, advisor: true, debrief: true },
   maxCallsPerGame: 400,
@@ -78,9 +83,21 @@ function readStored(dir: string): Stored | null {
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<Stored>;
     if (raw.settings === undefined) return null;
+    const saved: Partial<LlmSettings> = { ...raw.settings };
+
+    // ⚠️ **迁移：`timeoutMs` 换过意思，老文件里那个数不能直接用。**
+    //
+    // 加 `stallMs` 之前，`timeoutMs` 是「等模型的上限」，默认 20 秒。
+    // 现在它是「总时限」，默认 0（不封顶），判死改由 `stallMs` 负责。
+    // 直接沿用老值的后果很具体：讲师什么都没改，AI 却在 20 秒被砍掉 ——
+    // 而真机上一次带思考的调用就要 21 秒。**升级完反而全线落回规则，且无人知晓。**
+    // 判据用「有没有 stallMs」而不是版本号：那正是这次改动的分界。
+    const migrated: Partial<LlmSettings> =
+      saved.stallMs === undefined ? { ...saved, timeoutMs: DEFAULT_SETTINGS.timeoutMs } : saved;
+
     // 老版本文件缺字段时用默认值补齐 —— 少一个字段不该让整份设置作废
     return {
-      settings: { ...DEFAULT_SETTINGS, ...raw.settings, features: { ...DEFAULT_SETTINGS.features, ...raw.settings.features } },
+      settings: { ...DEFAULT_SETTINGS, ...migrated, features: { ...DEFAULT_SETTINGS.features, ...raw.settings.features } },
       apiKey: raw.apiKey ?? '',
     };
   } catch {
@@ -183,6 +200,8 @@ export function createLlmService(deps: LlmServiceDeps): LlmService {
           timeoutMs: settings.timeoutMs,
           keyPlacement: override?.keyPlacement ?? settings.keyPlacement,
           temperature: settings.temperatureTenths / 10,
+          thinkingBudget: settings.thinkingBudget,
+          stallMs: settings.stallMs,
         },
         { clock: deps.clock, ...(deps.transport === undefined ? {} : { transport: deps.transport }) },
       );

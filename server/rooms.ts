@@ -82,7 +82,7 @@ export type RoomRuntime = {
   patch(next: Room): void;
   pump(force?: boolean): void;
   /** 异步答复写回来（M7 的模型答复走这里）。传函数，不传快照 */
-  update(mutate: (room: Room) => Room): void;
+  update(mutate: (room: Room) => Room, opts?: { readonly quiet?: boolean }): void;
   broadcast(): void;
   frame(seatId: string, full: boolean): Frame;
   frames(seatId: string): FrameLog;
@@ -237,12 +237,15 @@ export function createRuntime(opts: RuntimeOptions): RoomRuntime {
    * 传的是**函数**不是新房间：模型回来时房间早就不是发问时那一份了
    * （学生还在提交、倒计时还在走）。拿旧快照整个盖回去会把这中间的一切抹掉。
    */
-  const update = (mutate: (r: Room) => Room): void => {
+  const update = (mutate: (r: Room) => Room, opts?: { readonly quiet?: boolean }): void => {
     if (isClosed) return;
     const before = room;
     room = mutate(room);
     if (room === before) return;
     lastSeen = clock.now();
+    // `quiet` 给「模型还活着」这类**学生看不见**的改动用：
+    // 一次长思考会心跳几十次，跟着广播就是往 30 个客户端推一堆空帧
+    if (opts?.quiet === true) return;
     persist();
     broadcast();
   };

@@ -46,6 +46,10 @@ export type GeminiConfig = {
   readonly keyPlacement: KeyPlacement;
   /** 0~2。给 0 = 尽量稳定 */
   readonly temperature: number;
+  /** 思考预算（token）。−1 = 让模型自己定。见 protocol.ts 里那段实测数字 */
+  readonly thinkingBudget: number;
+  /** 多久没收到任何字节就放弃。**慢不算故障，没声才算** */
+  readonly stallMs: number;
 };
 
 export type GeminiDeps = {
@@ -53,6 +57,16 @@ export type GeminiDeps = {
   /** 注入式 —— `ci.sh` 一个网络请求都不许发（M7 验收第 5 条） */
   readonly transport?: Transport;
 };
+
+/**
+ * 一次调用的「它还活着」回调。
+ *
+ * ★ 这是使用者要的那条语义的落点：**「没返回流式（包括思考）就回退」**。
+ * 模型在认真想的时候，思考块一个接一个地出来 —— 那是它活着的证据，
+ * 房间那边就该继续等；彻底没声了才是真出事，那时才回退。
+ * 所以这个回调每收到一段字节就叫一次，房间拿它把「还在等」的截止往后推。
+ */
+export type OnAlive = () => void;
 
 /** 一次调用的结果。**失败不抛** —— 上层对所有失败的处理都一样：落回规则 */
 export type Call<T> = {
@@ -121,6 +135,51 @@ function textOf(body: unknown): { readonly text: string | null; readonly why: Ca
   return { text, why: 'ok', detail: '' };
 }
 
+/**
+ * 把 SSE 那一串 `data: {...}` 拼回一段文字。
+ *
+ * ⚠️ **思考块要丢掉。** 开着思考时模型先吐一大段 `parts[].thought === true`
+ *    的内心戏（英文的、几百个 token），它不是答案 ——
+ *    混进去的话 `extractJson` 会从那段散文里抠出第一个花括号块，
+ *    而那多半是模型在自言自语时举的一个例子。
+ *
+ * 一行都解析不出来不算「格式错」，算 `empty`：那意味着网关回了 200
+ * 但里面不是 SSE（有些网关会回一段 HTML 或者一个 JSON 数组）。
+ */
+function textOfStream(raw: string): { readonly text: string | null; readonly why: CallOutcome; readonly detail: string } {
+  let text = '';
+  let sawAny = false;
+  let blocked = '';
+  let finish = '';
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    const payload = trimmed.slice(5).trim();
+    if (payload === '' || payload === '[DONE]') continue;
+    let obj: Record<string, unknown>;
+    try {
+      obj = JSON.parse(payload) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    sawAny = true;
+    const feedback = obj.promptFeedback as { blockReason?: string } | undefined;
+    if (feedback?.blockReason !== undefined) blocked = feedback.blockReason;
+    const first = (Array.isArray(obj.candidates) ? obj.candidates[0] : undefined) as
+      | { content?: { parts?: { text?: string; thought?: boolean }[] }; finishReason?: string }
+      | undefined;
+    if (first?.finishReason !== undefined) finish = first.finishReason;
+    for (const part of first?.content?.parts ?? []) {
+      if (part.thought === true) continue; // ← 内心戏不是答案
+      text += part.text ?? '';
+    }
+  }
+  if (blocked !== '') return { text: null, why: 'blocked', detail: blocked };
+  if (!sawAny) return { text: null, why: 'empty', detail: 'not an SSE stream' };
+  if (text === '') return { text: null, why: 'empty', detail: finish === '' ? 'no text' : finish };
+  return { text, why: 'ok', detail: '' };
+}
+
 export type GeminiClient = {
   /**
    * 要一个结构化结果。
@@ -136,6 +195,8 @@ export type GeminiClient = {
     readonly user: string;
     readonly schema: GeminiSchema;
     readonly check: (raw: unknown) => Checked<T>;
+    /** 每收到一段字节叫一次。见 `OnAlive` */
+    readonly onAlive?: OnAlive;
   }): Promise<Call<T>>;
 
   /** 自检：网关支持哪些模型。拿不到就返回空数组，由界面退回手填 */
@@ -155,42 +216,92 @@ export type GeminiClient = {
 export function createGeminiClient(cfg: GeminiConfig, deps: GeminiDeps): GeminiClient {
   const send = deps.transport ?? fetchTransport;
 
-  const post = async (path: string, payload: unknown): Promise<{ status: number; text: string }> =>
-    send({
-      url: urlFor(cfg, path),
-      method: 'POST',
-      headers: headersFor(cfg),
-      body: JSON.stringify(payload),
-      timeoutMs: cfg.timeoutMs,
-    });
+  const post = async (
+    path: string,
+    payload: unknown,
+    onData?: (chunk: string) => void,
+  ): Promise<{ status: number; text: string }> =>
+    send(
+      {
+        url: urlFor(cfg, path),
+        method: 'POST',
+        headers: headersFor(cfg),
+        body: JSON.stringify(payload),
+        // 0 = 不封顶。使用者定的：**「时限无上限，60 秒没返回就回退」**
+        timeoutMs: cfg.timeoutMs,
+        stallMs: cfg.stallMs,
+      },
+      onData,
+    );
 
-  const generate: GeminiClient['generate'] = async ({ system, user, schema, check }) => {
+  /** 请求体两条路共用，只有 URL 不同 */
+  const payloadFor = (system: string, prompt: string, schema: GeminiSchema): unknown => ({
+    systemInstruction: { parts: [{ text: system }] },
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: schema,
+      temperature: cfg.temperature,
+      // −1 = 交给模型自己定（官方的 dynamic），那时就别发这个字段。
+      // ⚠️ 判据写成「是不是一个 ≥ 0 的有限数」而不是「< 0 吗」——
+      //    字段缺失时 `undefined < 0` 是 false，于是会发出
+      //    `thinkingConfig: {}`（JSON.stringify 把 undefined 丢掉了），
+      //    看起来配了、实际上思考照开。真机上就是这么被骗了一次
+      ...(Number.isFinite(cfg.thinkingBudget) && cfg.thinkingBudget >= 0
+        ? { thinkingConfig: { thinkingBudget: cfg.thinkingBudget } }
+        : {}),
+    },
+  });
+
+  const generate: GeminiClient['generate'] = async ({ system, user, schema, check, onAlive }) => {
     const started = deps.clock.wall();
     let requests = 0;
+    /** 流式那条路走通过一次没有。走不通（网关不转发）就整场改走一次性的 */
+    let streaming = true;
 
     const attempt = async (prompt: string): Promise<
       { kind: 'value'; checked: Checked<unknown> } | { kind: 'fail'; outcome: CallOutcome; detail: string }
     > => {
       requests += 1;
-      const res = await post(`/models/${encodeURIComponent(cfg.model)}:generateContent`, {
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          responseSchema: schema,
-          temperature: cfg.temperature,
-        },
-      });
+      const body = payloadFor(system, prompt, schema);
+      const name = encodeURIComponent(cfg.model);
+
+      // ── 先走流式。
+      //
+      // 不是为了「打字机效果」——服务端根本没人看它。是为了**判断它是不是还活着**：
+      // 使用者定的规矩是「60 秒没返回就回退，总时长不封顶」，
+      // 而「有没有返回」只有在字节一段一段流过来的时候才看得见。
+      // 模型在认真想的时候思考块一个接一个地出来，那就是活着；
+      // 一次性接口在那 20 秒里和一根断掉的管子长得一模一样。
+      if (streaming) {
+        const res = await post(`/models/${name}:streamGenerateContent?alt=sse`, body, onAlive);
+        if (res.status === 200) {
+          const got = textOfStream(res.text);
+          if (got.text === null) return { kind: 'fail', outcome: got.why, detail: got.detail };
+          return { kind: 'value', checked: check(extractJson(got.text)) as Checked<unknown> };
+        }
+        // 网关不转发流式接口（404/405）→ 这一整场都改走一次性的，别每次都白试一遍
+        if (res.status === 404 || res.status === 405) {
+          streaming = false;
+        } else if (res.status === 0) {
+          return { kind: 'fail', outcome: 'offline', detail: res.text.slice(0, 200) };
+        } else {
+          return { kind: 'fail', outcome: 'http', detail: `${res.status} ${res.text.slice(0, 200)}` };
+        }
+      }
+
+      // ── 一次性。**没有流式就没有「还活着」的信号**，只能靠总时限兜底
+      const res = await post(`/models/${name}:generateContent`, body);
       if (res.status === 0) return { kind: 'fail', outcome: 'offline', detail: res.text.slice(0, 200) };
       if (res.status !== 200) return { kind: 'fail', outcome: 'http', detail: `${res.status} ${res.text.slice(0, 200)}` };
 
-      let body: unknown = null;
+      let parsed: unknown = null;
       try {
-        body = JSON.parse(res.text);
+        parsed = JSON.parse(res.text);
       } catch {
         return { kind: 'fail', outcome: 'empty', detail: 'bad json envelope' };
       }
-      const got = textOf(body);
+      const got = textOf(parsed);
       if (got.text === null) return { kind: 'fail', outcome: got.why, detail: got.detail };
       return { kind: 'value', checked: check(extractJson(got.text)) as Checked<unknown> };
     };
@@ -266,8 +377,9 @@ export function createGeminiClient(cfg: GeminiConfig, deps: GeminiDeps): GeminiC
     const started = deps.clock.wall();
     const res = await post(`/models/${encodeURIComponent(cfg.model)}:generateContent`, {
       contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
-      // 只要一个 token 就够证明这条路是通的。别为自检烧钱
-      generationConfig: { maxOutputTokens: 8 },
+      // 只要证明这条路通就够，别为自检烧钱。思考也一并关掉 ——
+      // 开着思考的自检会跑二十几秒，讲师会以为卡死了
+      generationConfig: { maxOutputTokens: 8, thinkingConfig: { thinkingBudget: 0 } },
     });
     const latencyMs = deps.clock.wall() - started;
     if (res.status === 0) return { ok: false, detail: res.text.slice(0, 200), latencyMs };

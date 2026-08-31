@@ -37,7 +37,10 @@ import { createLlmService, type LlmService } from '../llm/service.ts';
 import type { LlmRequest, LlmResponse, Transport } from '../llm/transport.ts';
 import {
   LLM_HOLD_MS,
+  awaitLlm,
   createRoom,
+  llmHolding,
+  touchLlm,
   planOf,
   setController,
   startPlaying,
@@ -87,16 +90,15 @@ function fake(pick: (req: LlmRequest, n: number) => unknown): Recorded {
   const reqs: LlmRequest[] = [];
   return {
     reqs,
-    transport: async (req): Promise<LlmResponse> => {
+    transport: async (req, onData): Promise<LlmResponse> => {
       reqs.push(req);
       const body = pick(req, reqs.length);
       if (body === null) return { status: 0, text: 'network down' };
-      return {
-        status: 200,
-        text: JSON.stringify({
-          candidates: [{ content: { parts: [{ text: JSON.stringify(body) }] }, finishReason: 'STOP' }],
-        }),
-      };
+      // ★ 走的是流式接口，所以回文是 SSE。分两块喂，顺便验「还活着」的心跳
+      const think = `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: '想…', thought: true }] } }] })}\n\n`;
+      const answer = `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(body) }] }, finishReason: 'STOP' }] })}\n\n`;
+      if (onData !== undefined) { onData(think); onData(answer); }
+      return { status: 200, text: think + answer };
     },
   };
 }
@@ -119,7 +121,7 @@ function observation(seatId = 'S1') {
 function askDeps(transport: Transport) {
   return {
     client: createGeminiClient(
-      { baseUrl: 'https://gw.example', apiKey: 'k', model: 'm', timeoutMs: 1000, keyPlacement: 'header' as const, temperature: 0 },
+      { baseUrl: 'https://gw.example', apiKey: 'k', model: 'm', timeoutMs: 1000, keyPlacement: 'header' as const, temperature: 0, thinkingBudget: 0, stallMs: 60_000 },
       { clock: manualClock(0), transport },
     ),
     rules: RULES,
@@ -368,6 +370,44 @@ test('★ 模型不回来时屏障最多等 LLM_HOLD_MS，之后照常推进', (
   clock.advance(LLM_HOLD_MS + 1);
   const moved = tick(held.room, clock, timings);
   assert.equal(moved.changed, true, '到点了就该照常往下走');
+});
+
+test('★ 想得慢但一直在出块 → 一直等着；彻底没声了才回退', async () => {
+  // 使用者的裁定：**「慢就慢没事，时限无上限；60 秒内没返回（包括思考）就回退。」**
+  //
+  // 这一条是它的全部落地。没有它，一次认真思考的调用（真机上量到 20 秒、
+  // 思考块每 1.5 秒一块）会在固定的等待上限到点时被判死，而它其实好好地活着 ——
+  // 现象是「AI 每次都落回规则」，而统计上每一次调用都是成功的。
+  const clock = manualClock(0);
+  const svc = service(fake(answerBoth).transport);
+  const stall = svc.view().stallMs;
+
+  // 手工模拟：挂一条等待，然后每隔「静默时限的一半」心跳一次，共走过三倍的静默时限
+  const { room, timings } = setup();
+  let r = startPlaying(allBots(room), clock, timings);
+  r = awaitLlm(r, 'S1', planTag(1), clock, stall);
+
+  for (let i = 0; i < 6; i++) {
+    clock.advance(stall / 2);
+    assert.equal(llmHolding(r, clock), true, `第 ${i + 1} 次心跳前就不等了 —— 慢被当成了故障`);
+    r = touchLlm(r, 'S1', planTag(1), clock, stall);
+  }
+  assert.ok(clock.now() > stall * 2, '这一局已经等了两倍于静默时限，而它一直是活的');
+
+  // 停止心跳 → 一个静默时限之后就不等了
+  clock.advance(stall + 1);
+  assert.equal(llmHolding(r, clock), false, '彻底没声了还在等，那课堂就被吊死了');
+});
+
+test('心跳摸不到已经放弃的那条等待 —— 迟到的心跳不许把屏障复活', () => {
+  const clock = manualClock(0);
+  const { room, timings } = setup();
+  let r = startPlaying(allBots(room), clock, timings);
+  r = awaitLlm(r, 'S1', planTag(1), clock, 1000);
+  clock.advance(1001);
+  assert.equal(llmHolding(r, clock), false);
+  r = touchLlm(r, 'S1', planTag(1), clock, 1000);
+  assert.equal(llmHolding(r, clock), false, '过期的等待被心跳救活了，屏障会莫名其妙又卡住');
 });
 
 test('★ 迟到的答案要丢掉，不能补用 —— 否则计划和投放表会自相矛盾', async () => {

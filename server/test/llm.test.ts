@@ -12,7 +12,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync } from 'node:fs';
+import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as pathJoin } from 'node:path';
 
@@ -28,7 +28,7 @@ import {
   checkYearPlan,
   extractJson,
 } from '../llm/schema.ts';
-import { LLM_FEATURES, createLlmService, selfCheck } from '../llm/service.ts';
+import { DEFAULT_SETTINGS, LLM_FEATURES, createLlmService, selfCheck } from '../llm/service.ts';
 import type { LlmRequest, LlmResponse, Transport } from '../llm/transport.ts';
 
 // ============================================================================
@@ -52,8 +52,31 @@ function fake(...responses: readonly LlmResponse[]): Recorded {
   };
 }
 
-/** 把一段 JSON 包成 Gemini 的回文信封 */
-function envelope(json: unknown): LlmResponse {
+/**
+ * 把一段 JSON 包成 Gemini 的回文信封。
+ *
+ * ★ 默认包成 **SSE**（`data: {...}`），因为 `generate()` 走的是
+ * `:streamGenerateContent?alt=sse` —— 判「模型还活没活着」只能靠字节在流。
+ * `plain()` 是一次性那条路的信封，给「网关不转发流式接口」那种情况用。
+ */
+function envelope(json: unknown, thought = ''): LlmResponse {
+  const frames: string[] = [];
+  if (thought !== '') {
+    frames.push(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: thought, thought: true }] } }] })}`);
+  }
+  frames.push(
+    `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(json) }] }, finishReason: 'STOP' }] })}`,
+  );
+  return { status: 200, text: `${frames.join('\n\n')}\n\n` };
+}
+
+/** 把任意一个 Gemini 回文对象包成一帧 SSE */
+function sse(obj: unknown): LlmResponse {
+  return { status: 200, text: `data: ${JSON.stringify(obj)}\n\n` };
+}
+
+/** 一次性接口的信封（非流式） */
+function plain(json: unknown): LlmResponse {
   return {
     status: 200,
     text: JSON.stringify({
@@ -69,6 +92,8 @@ const CFG: GeminiConfig = {
   timeoutMs: 5000,
   keyPlacement: 'header',
   temperature: 0,
+  thinkingBudget: 0,
+  stallMs: 60_000,
 };
 
 const GOOD_PLAN = {
@@ -174,7 +199,7 @@ test('一次就对：outcome=ok，只打了一次网络', async () => {
 });
 
 test('★ 结构不对 → 带着抱怨重问一次 → 记 repaired。**一次，不无限重试**', async () => {
-  const f = fake({ status: 200, text: JSON.stringify({ candidates: [{ content: { parts: [{ text: '没有 JSON' }] } }] }) }, envelope(GOOD_PLAN));
+  const f = fake(sse({ candidates: [{ content: { parts: [{ text: '没有 JSON' }] } }] }), envelope(GOOD_PLAN));
   const call = await client(f.transport).generate({
     system: 's', user: 'u', schema: YEAR_PLAN_SCHEMA, check: checkYearPlan,
   });
@@ -186,7 +211,7 @@ test('★ 结构不对 → 带着抱怨重问一次 → 记 repaired。**一次�
 });
 
 test('两次都不行就放弃 —— 课堂上等不起第三次', async () => {
-  const bad = { status: 200, text: JSON.stringify({ candidates: [{ content: { parts: [{ text: 'nope' }] } }] }) };
+  const bad = sse({ candidates: [{ content: { parts: [{ text: 'nope' }] } }] });
   const f = fake(bad, bad);
   const call = await client(f.transport).generate({
     system: 's', user: 'u', schema: YEAR_PLAN_SCHEMA, check: checkYearPlan,
@@ -200,8 +225,8 @@ test('四种「没拿到」要分得开，因为讲师要据此判断该改什�
   const cases: readonly [LlmResponse, string][] = [
     [{ status: 0, text: 'timeout' }, 'offline'],
     [{ status: 429, text: 'rate limited' }, 'http'],
-    [{ status: 200, text: JSON.stringify({ promptFeedback: { blockReason: 'SAFETY' } }) }, 'blocked'],
-    [{ status: 200, text: JSON.stringify({ candidates: [{ finishReason: 'MAX_TOKENS' }] }) }, 'empty'],
+    [sse({ promptFeedback: { blockReason: 'SAFETY' } }), 'blocked'],
+    [sse({ candidates: [{ finishReason: 'MAX_TOKENS' }] }), 'empty'],
   ];
   for (const [res, want] of cases) {
     const call = await client(fake(res).transport).generate({
@@ -216,14 +241,16 @@ test('四种「没拿到」要分得开，因为讲师要据此判断该改什�
 test('URL 从网关根接 /v1beta，key 两种放法都支持', async () => {
   const f = fake(envelope(GOOD_PLAN));
   await client(f.transport).generate({ system: 's', user: 'u', schema: YEAR_PLAN_SCHEMA, check: checkYearPlan });
-  // 网关根末尾的斜杠不许变成 //
-  assert.equal(f.reqs[0]?.url, 'https://gw.example/v1beta/models/gemini-x:generateContent');
+  // 网关根末尾的斜杠不许变成 //；走的是流式接口（判「活没活着」只能靠字节在流）
+  assert.equal(f.reqs[0]?.url, 'https://gw.example/v1beta/models/gemini-x:streamGenerateContent?alt=sse');
   assert.equal(f.reqs[0]?.headers['x-goog-api-key'], 'k-123');
 
   const g = fake(envelope(GOOD_PLAN));
   await createGeminiClient({ ...CFG, keyPlacement: 'query' }, { clock: manualClock(0), transport: g.transport })
     .generate({ system: 's', user: 'u', schema: YEAR_PLAN_SCHEMA, check: checkYearPlan });
-  assert.ok((g.reqs[0]?.url ?? '').includes('?key=k-123'));
+  // 路径里已经有 `?alt=sse` 了，所以 key 接在 `&` 后面 —— 拼接器要认得这一点
+  assert.ok((g.reqs[0]?.url ?? '').includes('alt=sse'), 'alt=sse 不能被覆盖掉');
+  assert.ok((g.reqs[0]?.url ?? '').includes('&key=k-123'), 'query 模式下 key 要接在已有查询串后面');
   assert.equal(g.reqs[0]?.headers['x-goog-api-key'], undefined, 'query 模式下 key 不该同时进头');
 });
 
@@ -257,6 +284,67 @@ test('自检失败要说清楚是哪一段不通，不能只说「失败」', as
   const res = await client(fake({ status: 0, text: 'getaddrinfo ENOTFOUND gw.example' }).transport).listModels();
   assert.equal(res.ok, false);
   assert.ok(res.detail.includes('ENOTFOUND'));
+});
+
+// ============================================================================
+// ③.5 流式：慢不算故障，没声才算
+// ============================================================================
+
+test('★ 走的是流式接口 —— 判「模型还活没活着」只能靠字节在流', async () => {
+  const f = fake(envelope(GOOD_PLAN));
+  await client(f.transport).generate({ system: 's', user: 'u', schema: YEAR_PLAN_SCHEMA, check: checkYearPlan });
+  assert.ok((f.reqs[0]?.url ?? '').includes(':streamGenerateContent'));
+  assert.ok((f.reqs[0]?.url ?? '').includes('alt=sse'));
+  // 静默时限要跟着请求走 —— 掐断在传输那一层做，客户端只负责说清楚等多久
+  assert.equal(f.reqs[0]?.stallMs, CFG.stallMs);
+});
+
+test('★ 思考块不能混进答案里 —— 它是模型的内心戏，不是给我们的 JSON', async () => {
+  // 开着思考时模型先吐几百个 token 的英文内心戏。混进去的话
+  // `extractJson` 会从那段散文里抠出第一个花括号块，而那多半是它自言自语时举的例子。
+  const f = fake(envelope(GOOD_PLAN, '**Analyzing** I should probably answer { "longLoanW": 999 } but wait…'));
+  const call = await client(f.transport).generate({
+    system: 's', user: 'u', schema: YEAR_PLAN_SCHEMA, check: checkYearPlan,
+  });
+  assert.equal(call.ok, true);
+  assert.equal(call.value?.longLoanW, 60, '抠到了内心戏里那个 999 就说明思考块没被丢掉');
+});
+
+test('★ 每收到一块就叫一次「还活着」—— 房间拿它把等待往后推', async () => {
+  const beats: number[] = [];
+  const transport: Transport = async (_req, onData) => {
+    const res = envelope(GOOD_PLAN, '想一想');
+    // 真传输是一段一段来的，这里照着分两块喂
+    if (onData !== undefined) for (const part of res.text.split('\n\n')) onData(part);
+    return res;
+  };
+  const call = await client(transport).generate({
+    system: 's', user: 'u', schema: YEAR_PLAN_SCHEMA, check: checkYearPlan,
+    onAlive: () => beats.push(1),
+  });
+  assert.equal(call.ok, true);
+  assert.ok(beats.length >= 2, `只叫了 ${beats.length} 次 —— 长思考期间房间会以为它死了`);
+});
+
+test('网关不转发流式接口（404）→ 整场改走一次性的，不是每次白试一遍', async () => {
+  const urls: string[] = [];
+  const transport: Transport = async (req) => {
+    urls.push(req.url);
+    if (req.url.includes(':streamGenerateContent')) return { status: 404, text: 'not found' };
+    return plain(GOOD_PLAN);
+  };
+  const call = await client(transport).generate({
+    system: 's', user: 'u', schema: YEAR_PLAN_SCHEMA, check: checkYearPlan,
+  });
+  assert.equal(call.ok, true, '一次性那条路要能兜住');
+  assert.equal(urls.length, 2, '先试流式、再走一次性');
+  assert.ok(urls[1]?.includes(':generateContent') && !urls[1]?.includes('stream'));
+});
+
+test('★ 总时限默认 0（不封顶）—— 慢就慢没事，判死靠静默那条', () => {
+  assert.equal(DEFAULT_SETTINGS.timeoutMs, 0);
+  assert.equal(DEFAULT_SETTINGS.stallMs, 60_000);
+  assert.equal(DEFAULT_SETTINGS.thinkingBudget, -1, '默认让它自己想 —— 使用者的裁定是「慢就慢没事」');
 });
 
 // ============================================================================
@@ -389,6 +477,22 @@ test('设置落盘并且能读回来，key 也在里面', () => {
 
   // ⚠️ 落盘文件权限：key 是明文，至少不能让同机别的用户读到
   assert.equal(statSync(pathJoin(dir, 'llm.json')).mode & 0o077, 0);
+});
+
+test('★ 老存档里的 timeoutMs 不许直接沿用 —— 它换过意思了', () => {
+  // 加 stallMs 之前，timeoutMs 是「等模型的上限」，默认 20 秒；
+  // 现在它是「总时限」，默认 0（不封顶）。直接沿用的后果是：讲师什么都没改，
+  // AI 却在 20 秒被砍掉 —— 而一次带思考的调用真机上就要 21 秒。
+  // **升级完反而全线落回规则，且无人知晓。**
+  const dir = mkdtempSync(pathJoin(tmpdir(), 'llm-migrate-'));
+  const old = { settings: { baseUrl: 'https://gw', model: 'm', timeoutMs: 20_000 }, apiKey: 'k' };
+  writeFileSync(pathJoin(dir, 'llm.json'), JSON.stringify(old), 'utf8');
+
+  const svc = createLlmService({ clock: manualClock(0), dataDir: dir });
+  const v = svc.view();
+  assert.equal(v.baseUrl, 'https://gw', '别的设置要照常读回来');
+  assert.equal(v.timeoutMs, DEFAULT_SETTINGS.timeoutMs, '换过意思的那个要退回新默认值');
+  assert.equal(v.stallMs, DEFAULT_SETTINGS.stallMs);
 });
 
 test('控台存过就以控台为准，环境变量只在没存过时兜底', () => {

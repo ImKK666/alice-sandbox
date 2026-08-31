@@ -411,6 +411,28 @@ export type LlmSettings = {
   readonly baseUrl: string;
   readonly model: string;
   readonly keyPlacement: KeyPlacement;
+  /**
+   * 思考预算（token）。**−1 = 让模型自己定（默认）**，0 = 关掉，正数 = 上限。
+   *
+   * 真机上量过同一个 prompt：开思考 **20.8 秒**、关掉 **1.4 秒**（744 个思考 token）。
+   * 使用者的裁定是**「慢就慢没事」** —— 想清楚比抢那 19 秒值，
+   * 所以默认让它自己想，靠下面那条「多久没动静」兜底而不是靠掐时间。
+   */
+  readonly thinkingBudget: number;
+  /**
+   * ★ **多久没有任何返回就放弃**（毫秒）。默认 60 秒。
+   *
+   * 使用者的原话：**「慢就慢没事，时限无上限；60 秒内没返回（流式，包括思考）
+   * 就回退。」** 这两件事必须分开，合成一个数就必然选错：
+   *
+   *   · 按**总时长**掐 → 模型正在认真想（思考块一段一段地出来），到点被砍掉。
+   *     慢不是故障，砍掉它等于把好答案扔了
+   *   · 按**静默**掐 → 只要还有字节在流就继续等，彻底没声了才是真出事
+   *
+   * 所以调用走流式：不是为了打字机效果（服务端没人看），
+   * 而是因为**「有没有返回」只有在字节一段一段流过来的时候才看得见**。
+   */
+  readonly stallMs: number;
   /** 十分之一为单位的整数（7 = 0.7）。不让小数进配置文件 */
   readonly temperatureTenths: number;
   readonly timeoutMs: number;

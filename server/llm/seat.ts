@@ -187,6 +187,8 @@ export type AskDeps = {
   readonly client: GeminiClient;
   readonly rules: Rules;
   readonly persona: Persona;
+  /** 模型每吐一块就叫一次。房间拿它把「还在等」往后推 —— 慢不算故障，没声才算 */
+  readonly onAlive?: () => void;
 };
 
 /** 一次战略决策的结果。`value` 永远有值 —— 模型不行就是 `fallback` 给的那一份 */
@@ -236,6 +238,7 @@ export async function askPlan(
       JSON.stringify(brief(obs, deps.rules)),
     ].join('\n'),
     schema: YEAR_PLAN_SCHEMA,
+    ...(deps.onAlive === undefined ? {} : { onAlive: deps.onAlive }),
     // 理由不进 `YearPlan`（那是引擎的类型），所以在校验的同时顺手抠出来。
     // 抠不到就是空串 —— 缺一句解释不值得为它重试一次网络。
     check: (input: unknown): Checked<YearPlan> => {
@@ -269,6 +272,7 @@ export async function askBid(
     system: systemFor(deps),
     user: parts.join('\n'),
     schema: BID_SCHEMA,
+    ...(deps.onAlive === undefined ? {} : { onAlive: deps.onAlive }),
     check: (input: unknown): Checked<Bid> => {
       reason = readReason(input);
       return checkBid(input);

@@ -42,6 +42,7 @@ import {
   planOf,
   settleLlmBid,
   settleLlmPlan,
+  touchLlm,
   type Room,
 } from '../room.ts';
 import type { Clock } from '../clock.ts';
@@ -103,7 +104,7 @@ export function llmTasks(room: Room): readonly LlmTask[] {
 // ============================================================================
 
 /** 把一次异步答复写回房间。由 `rooms.ts` 提供 —— 它才知道怎么落盘和广播 */
-export type RoomUpdate = (mutate: (room: Room) => Room) => void;
+export type RoomUpdate = (mutate: (room: Room) => Room, opts?: { readonly quiet?: boolean }) => void;
 
 export type LlmBridge = {
   /**
@@ -131,10 +132,30 @@ export function createLlmBridge(deps: { readonly service: LlmService }): LlmBrid
       return;
     }
 
+    /**
+     * ★ 「它还活着」的心跳。
+     *
+     * 模型每吐一块（**思考块也算**）就把房间那边的等待往后推一个静默时限。
+     * 这就是使用者定的那条规矩的落地：慢不算故障，没声才算。
+     *
+     * 两点讲究：
+     *   · **静音更新**：这只改一个内部截止，学生屏幕上什么都没变。
+     *     跟着广播一遍等于一次思考推 30 个客户端一堆空帧
+     *   · **节流到 2 秒**：一次长思考可能几十上百块，而截止推到哪一秒都一样
+     */
+    const stallMs = deps.service.view().stallMs;
+    let lastBeat = -Infinity;
+    const onAlive = (): void => {
+      const now = clock.now();
+      if (now - lastBeat < 2_000) return;
+      lastBeat = now;
+      update((r) => touchLlm(r, seatId, tag, clock, stallMs), { quiet: true });
+    };
+
     // ★ 一个席位一份观测。这一行就是「三次独立调用」的全部实现
     const obs = redactFor(seatId, snapshot.state, snapshot.rules, snapshot.session);
     const rules: Rules = snapshot.rules;
-    const askDeps = { client, rules, persona: deps.service.view().persona };
+    const askDeps = { client, rules, persona: deps.service.view().persona, onAlive };
     const bot = botAdvisor();
 
     if (task.kind === 'plan') {
@@ -172,7 +193,8 @@ export function createLlmBridge(deps: { readonly service: LlmService }): LlmBrid
         const key = `${room.code}:${task.seatId}:${task.tag}`;
         if (flying.has(key)) continue;
         flying.add(key);
-        next = awaitLlm(next, task.seatId, task.tag, clock);
+        // 挂的是**静默**截止：60 秒没动静才放弃，中间每收到一块就往后推
+        next = awaitLlm(next, task.seatId, task.tag, clock, deps.service.view().stallMs);
         // 快照按「挂好等待之后」的房间取：观测就是模型看到的那一刻
         const snapshot = next;
         void runOne(task, snapshot, clock, update)
