@@ -150,20 +150,46 @@ export function LlmPanel({ hostToken }: LlmPanelProps): React.JSX.Element {
   const [advanced, setAdvanced] = useState(false);
   const [decisions, setDecisions] = useState<readonly LlmSeatDecision[]>([]);
   const [hit, setHit] = useState(0);
+  /**
+   * ★ 正在输入、还没提交的那两个框。`null` = 没在编辑，显示服务端那份。
+   *
+   * ⚠️ 没有它就是一个很难受的 bug：网关地址和模型名是**失焦才提交**的，
+   *    而下面那个 10 秒轮询每次都把整份 `settings` 写回 `view` ——
+   *    于是「边输入边消失，隔几秒输入框就重置」。
+   *
+   *    根子上的规矩是：**异步回来的数据不许写进正在编辑的输入框**。
+   *    分成「服务端那份」和「我正在改的那份」两个状态，
+   *    刷新多频繁都伤不到手底下这一格。
+   */
+  const [edit, setEdit] = useState<{ readonly baseUrl: string | null; readonly model: string | null }>({
+    baseUrl: null,
+    model: null,
+  });
 
   useEffect(() => {
-    // AI 席位每年才做几个决定，10 秒刷一次够了 —— 讲师控台不该为它一直在轮询
     let alive = true;
-    const load = async (): Promise<void> => {
+    // 首屏要全量（设置 + 统计 + 决策表）
+    void (async () => {
       const s = await llmState(hostToken);
       if (s === null || !alive) return;
       setView(s.settings);
       setStats(s.stats);
       setDecisions(s.decisions);
       setHit(s.hitRate);
+    })();
+
+    // ★ 之后**只刷会自己变的那部分**：统计和 AI 的决策表。
+    //   设置只有这一屏改得动，定时去取一遍没有任何收益，
+    //   却会把讲师手底下正在输入的那一格冲掉。
+    const refresh = async (): Promise<void> => {
+      const s = await llmState(hostToken);
+      if (s === null || !alive) return;
+      setStats(s.stats);
+      setDecisions(s.decisions);
+      setHit(s.hitRate);
     };
-    void load();
-    const timer = setInterval(() => void load(), 10_000);
+    // AI 席位每年才做几个决定，10 秒一次够了
+    const timer = setInterval(() => void refresh(), 10_000);
     return () => {
       alive = false;
       clearInterval(timer);
@@ -172,28 +198,50 @@ export function LlmPanel({ hostToken }: LlmPanelProps): React.JSX.Element {
 
   if (view === null) return <div className="card">{T.net.host.llm.section}</div>;
 
-  const apply = async (patch: Parameters<typeof llmUpdate>[1]): Promise<void> => {
+  /** 存了就返回 true。返回值是给编辑缓冲用的：**没存进去就别把手输的那份擦掉** */
+  const apply = async (patch: Parameters<typeof llmUpdate>[1]): Promise<boolean> => {
     const s = await llmUpdate(hostToken, patch);
-    if (s === null) return;
+    if (s === null) return false;
     setView(s.settings);
     setStats(s.stats);
     setDecisions(s.decisions);
     setHit(s.hitRate);
     setSaved(true);
+    return true;
+  };
+
+  /** 失焦提交：**存成了才清编辑缓冲**，否则输入框会闪回旧值而东西并没存上 */
+  const commit = (field: 'baseUrl' | 'model'): void => {
+    const next = edit[field];
+    if (next === null) return;
+    void apply({ [field]: next }).then((okSaved) => {
+      if (okSaved) setEdit((e) => ({ ...e, [field]: null }));
+    });
   };
 
   const runCheck = async (): Promise<void> => {
     setChecking(true);
     setCheck(null);
-    // key 还没保存就先存 —— 否则他填了 key 直接点自检会得到「没配 key」，很费解
-    if (key !== '') await apply({ apiKey: key });
+    // ★ 手头没提交的一并存了。讲师填完三样直接点自检是最自然的顺序，
+    //   而「先点一下别处让它失焦」是我们的实现细节，不该让他记住。
+    //   （光靠 onBlur 也不行：浏览器的 blur 与 click 是两件事，谁先落地不好保证）
+    const pending: Parameters<typeof llmUpdate>[1] = {
+      ...(edit.baseUrl === null ? {} : { baseUrl: edit.baseUrl }),
+      ...(edit.model === null ? {} : { model: edit.model }),
+      ...(key === '' ? {} : { apiKey: key }),
+    };
+    if (Object.keys(pending).length > 0 && (await apply(pending))) {
+      setEdit({ baseUrl: null, model: null });
+      setKey('');
+    }
     const res = await llmCheck(hostToken);
     setChecking(false);
     if (res === null) return;
     setCheck(res);
     setView(res.settings);
     setStats(res.stats);
-    setKey('');
+    setDecisions(res.decisions);
+    setHit(res.hitRate);
   };
 
   const usable = (check?.models ?? []).filter((m) => m.usable);
@@ -213,9 +261,9 @@ export function LlmPanel({ hostToken }: LlmPanelProps): React.JSX.Element {
             {L.baseUrl}
             <input
               style={{ width: '320px' }}
-              value={view.baseUrl}
-              onChange={(e) => setView({ ...view, baseUrl: e.target.value })}
-              onBlur={() => void apply({ baseUrl: view.baseUrl })}
+              value={edit.baseUrl ?? view.baseUrl}
+              onChange={(e) => setEdit({ ...edit, baseUrl: e.target.value })}
+              onBlur={() => commit('baseUrl')}
             />
           </label>
           <span className="hint">{L.baseUrlHint}</span>
@@ -228,7 +276,12 @@ export function LlmPanel({ hostToken }: LlmPanelProps): React.JSX.Element {
             <input type="password" style={{ width: '320px' }} value={key} onChange={(e) => setKey(e.target.value)} />
           </label>
           <span className="hint">{view.hasKey ? L.apiKeyKept(view.keyTail) : L.apiKeyNone}</span>
-          <button className="small" disabled={key === ''} onClick={() => void apply({ apiKey: key }).then(() => setKey(''))}>
+          {/* 存成了才清空输入框 —— 没存上却清掉，等于让讲师以为存好了 */}
+          <button
+            className="small"
+            disabled={key === ''}
+            onClick={() => void apply({ apiKey: key }).then((okSaved) => { if (okSaved) setKey(''); })}
+          >
             {L.save}
           </button>
         </div>
@@ -268,9 +321,9 @@ export function LlmPanel({ hostToken }: LlmPanelProps): React.JSX.Element {
             ) : (
               <input
                 style={{ width: '240px' }}
-                value={view.model}
-                onChange={(e) => setView({ ...view, model: e.target.value })}
-                onBlur={() => void apply({ model: view.model })}
+                value={edit.model ?? view.model}
+                onChange={(e) => setEdit({ ...edit, model: e.target.value })}
+                onBlur={() => commit('model')}
               />
             )}
           </label>
