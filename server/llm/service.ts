@@ -152,7 +152,20 @@ export function createLlmService(deps: LlmServiceDeps): LlmService {
   /** seatId → 最近一分钟的提问时刻（虚拟时钟） */
   const advisorHits = new Map<string, number[]>();
 
+  /** 三样都配齐了 —— AI 环节能不能开看它 */
   const ready = (): boolean => apiKey !== '' && settings.baseUrl !== '' && settings.model !== '';
+
+  /**
+   * **能不能打网络**。注意它比 `ready()` 松：**不要求模型名。**
+   *
+   * ⚠️ 这个区分是被一个死结逼出来的：列模型本来就是「你还不知道该填哪个模型」
+   *    的时候干的事，而 `client()` 原来要求 `ready()` —— 于是
+   *    **没填模型名就造不出客户端，自检当场空转返回，一个模型都列不出来**。
+   *    「要填模型名得先列模型，要列模型得先填模型名。」
+   *
+   *    现象比死结本身还糟：自检没报错、没提示，就是下拉里空空如也。
+   */
+  const canCall = (): boolean => apiKey !== '' && settings.baseUrl !== '';
 
   const persist = (): void => {
     if (deps.dataDir === null) return;
@@ -191,7 +204,8 @@ export function createLlmService(deps: LlmServiceDeps): LlmService {
     enabled,
 
     client(override) {
-      if (!ready()) return null;
+      // 只要有 key 和网关就能打 —— 模型名是 `enabled()` 那一层的事，见 `canCall`
+      if (!canCall()) return null;
       return createGeminiClient(
         {
           baseUrl: settings.baseUrl,
@@ -298,7 +312,7 @@ export async function selfCheck(service: LlmService): Promise<LlmCheckResult> {
   // ── 第二轮：直接打我们真正会用的那个接口
   //    没填模型名就跳过 —— 那时候能给的最有用的回答是「先填一个模型名」，
   //    而不是拿一个空模型名去打网络凑一条更费解的错误
-  if (s.model !== '') {
+  if (s.model !== '' && problems.length > 0) {
     for (const placement of order) {
       const c = service.client({ keyPlacement: placement });
       if (c === null) break;

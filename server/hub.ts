@@ -403,7 +403,11 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
     const body = await readJson<{ hostToken?: string }>(req);
     if (hostSession(req, body ?? undefined) === null) return sendJson(res, 403, { ok: false });
     const result = await selfCheck(llm);
-    sendJson(res, 200, { ...result, ...llmState(req) });
+    // ⚠️ **顺序不能反。** `llmState()` 里有一个恒为 true 的 `ok`（那是「这次请求成没成功」），
+    //    而 `result.ok` 是「自检通没通」。把 llmState 摊在后面，自检失败会被盖成成功 ——
+    //    界面于是显示「通了」、下拉里一个模型都没有、错误原因一个字都不给。
+    //    真机上就是这么把一个死结藏了整整一轮。
+    sendJson(res, 200, { ...llmState(req), ...result });
   };
 
   const handleDiagnostics = (req: IncomingMessage, res: ServerResponse): void => {

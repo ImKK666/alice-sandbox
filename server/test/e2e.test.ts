@@ -887,3 +887,61 @@ test('④ kill -9 服务端再重启：从快照 + 日志尾巴恢复到最近�
     await hub.close();
   }
 });
+
+// ============================================================================
+// M7：讲师控台的自检，走的是真 HTTP
+// ============================================================================
+//
+// 这两条守的是同一类事故：**不报错，只是空的**。
+// 真机上它们叠在一起，把一个死结藏了整整一轮 ——
+// 讲师点自检，界面显示「通了」，下拉里一个模型都没有，错误原因一个字都不给。
+
+test('★ 自检失败必须以 ok:false 出现在 HTTP 回文里 —— 不能被「这次请求成功了」盖掉', async () => {
+  // `llmState()` 里有一个恒为 true 的 `ok`（那是「这次请求成没成功」），
+  // 而 `result.ok` 是「自检通没通」。摊开的顺序反了，失败就变成了成功。
+  const hub = await serve({
+    port: 0, staticRoot: null, dataDir: null, tickMs: 0,
+    hostToken: 'HOST', seatNames: ['T1'],
+    session: { seed: 'llm-http', teamCount: 1, devChecks: false },
+    llmTransport: async () => ({ status: 401, text: 'unauthorized' }),
+  });
+  try {
+    await post(hub.url(), '/api/host/llm', {
+      hostToken: 'HOST',
+      patch: { baseUrl: 'https://gw.example', apiKey: 'k', model: 'm' },
+    });
+    const res = await post(hub.url(), '/api/host/llm/check', { hostToken: 'HOST' });
+    const body = (await res.json()) as { ok: boolean; models: unknown[]; detail: string };
+    assert.equal(body.ok, false, '自检明明失败了，回文却说成功 —— 讲师会对着一个空下拉排查一晚上');
+    assert.ok(body.detail.length > 0, '失败必须带上原因，否则没法排查');
+    // 设置和统计仍然要跟着回来（界面靠它们刷新）
+    assert.ok('settings' in body && 'stats' in body);
+  } finally {
+    await hub.close();
+  }
+});
+
+test('★ 还没填模型名也要能列模型 —— 否则「要填模型得先列模型」是个死结', async () => {
+  const hub = await serve({
+    port: 0, staticRoot: null, dataDir: null, tickMs: 0,
+    hostToken: 'HOST', seatNames: ['T1'],
+    session: { seed: 'llm-http2', teamCount: 1, devChecks: false },
+    llmTransport: async () => ({
+      status: 200,
+      text: JSON.stringify({ models: [{ name: 'models/gemini-x', supportedGenerationMethods: ['generateContent'] }] }),
+    }),
+  });
+  try {
+    // ★ 只填网关和 key，**不填模型名** —— 讲师第一次配置时就是这个状态
+    await post(hub.url(), '/api/host/llm', {
+      hostToken: 'HOST',
+      patch: { baseUrl: 'https://gw.example', apiKey: 'k' },
+    });
+    const res = await post(hub.url(), '/api/host/llm/check', { hostToken: 'HOST' });
+    const body = (await res.json()) as { ok: boolean; models: { id: string }[] };
+    assert.equal(body.ok, true);
+    assert.deepEqual(body.models.map((m) => m.id), ['gemini-x'], '列模型压根不需要模型名');
+  } finally {
+    await hub.close();
+  }
+});
