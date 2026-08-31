@@ -72,6 +72,13 @@ function object(
 // 年度规划
 // ============================================================================
 
+/**
+ * ⚠️ `reason` 排在**最后**。
+ *
+ * Gemini 按 `propertyOrdering` 的顺序生成，而先写理由再写数字会让模型
+ * 为了自圆其说去迁就那句话。先定数、再解释，理由才是对决策的说明
+ * 而不是决策的来源。这一条对 `BID_ORDER` 同样成立。
+ */
 const YEAR_PLAN_ORDER = [
   'longLoanW',
   'targetLineCount',
@@ -80,6 +87,7 @@ const YEAR_PLAN_ORDER = [
   'developMarket',
   'investIso',
   'adBudgetW',
+  'reason',
 ] as const;
 
 /** 金额一律用 **W**，不用分。让模型算 100 倍是白白送错误率 */
@@ -98,6 +106,7 @@ export const YEAR_PLAN_SCHEMA: GeminiSchema = object(
     developMarket: pick([...MARKETS, NONE], P.schema.developMarketOf(NONE)),
     investIso: pick([...ISOS, NONE], P.schema.investIsoOf(NONE)),
     adBudgetW: int(P.schema.adBudgetW),
+    reason: { type: 'STRING', description: P.schema.reason },
   },
   YEAR_PLAN_ORDER,
 );
@@ -116,7 +125,7 @@ const PREF_ORDER = [
   'maxTotalQty',
   'acceptUnqualifiedIso',
 ] as const;
-const BID_ORDER = ['ads', 'prefs'] as const;
+const BID_ORDER = ['ads', 'prefs', 'reason'] as const;
 
 export const BID_SCHEMA: GeminiSchema = object(
   {
@@ -145,9 +154,25 @@ export const BID_SCHEMA: GeminiSchema = object(
       },
       PREF_ORDER,
     ),
+    reason: { type: 'STRING', description: P.schema.reason },
   },
   BID_ORDER,
 );
+
+/**
+ * 把那句「为什么这么定」抠出来。
+ *
+ * 它**不进** `YearPlan`/`Bid` —— 那是引擎的类型，引擎不该知道有模型这回事。
+ * 它跟着决策一起存在服务端，进讲师控台和复盘卡：D9 说「LLM 的决策理由可以记录
+ * 并展示给学生，比黑盒规则 AI 更可解释」，这就是那句话的落点。
+ *
+ * 拿不到就是空串。理由缺失不影响决策，不值得为它重试一次。
+ */
+export function readReason(raw: unknown): string {
+  if (raw === null || typeof raw !== 'object') return '';
+  const r = (raw as Record<string, unknown>).reason;
+  return typeof r === 'string' ? r.slice(0, 120) : '';
+}
 
 // ============================================================================
 // 校验 —— schema 之外的那一半

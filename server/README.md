@@ -53,6 +53,14 @@ node server/index.ts --open                    # 关掉「讲师审批入队」�
 | `rooms.ts` | 多房间运行时与注册表：生命周期、回收、课时存档 |
 | `preseed.ts` | 预置存档开局：让 RuleBot **真打**前 N−1 年 |
 | `index.ts` | 开课入口：读命令行、打印横幅 |
+| `llm/` | M7 的 AI 席位。**接不接得上都不影响上课** —— 没配 key 时全部环节自动当成关 |
+| `llm/transport.ts` | ★传输**注入式**，不是 import 进来的。`ci.sh` 一个网络请求都不发 |
+| `llm/gemini.ts` | 零依赖的 Gemini 原生客户端。baseUrl 给网关根，从 `/v1beta` 往后接 |
+| `llm/schema.ts` | `responseSchema` + **我们自己再验一遍**。荒唐数值夹回区间记 `llm_repaired` |
+| `llm/prompt.ts` | ★**第五张登记表：说给模型听的话**。规则数字全从 `rules` 取 |
+| `llm/service.ts` | 设置 / 落盘 / 预算 / 限流 / 统计 / 自检。**key 只进不出** |
+| `llm/seat.ts` | AI 席位：脱敏 → 投影成速报 → 问 → 收成决策。`act` 永远走规则 |
+| `llm/bridge.ts` | ★**房间 × 网络的唯一交汇点**。预取挂在 tick 之前，等待有 6 秒上限 |
 
 ---
 
@@ -141,6 +149,8 @@ node server/index.ts --open                    # 关掉「讲师审批入队」�
 | **M5 七条验收** | `test/e2e.test.ts`：真 HTTP + 真 SSE + 真 `kill -9` |
 | **M6**：访问控制 / 跨课时存档 / 预置开局 / 投影屏 / 运维 | `test/m6.test.ts` |
 | **审批入队整条路**：申请 → 放行 → 学生自己取令牌 → 连得上 | `test/e2e.test.ts` 两条 + `test/room.test.ts` 四条边界 |
+| **M7 地基**：客户端 / 校验 / prompt / 设置 / 自检 | `test/llm.test.ts`，**注入的传输 + 手动时钟，一个网络请求都不发** |
+| **M7 AI 席位**：脱敏 / 三次独立调用 / 兜底 / 等待上限 / 回放 | `test/llm-seat.test.ts` |
 
 **没测的**：30 个真实浏览器标签的并发、**反向代理缓冲 SSE**（要一层真 Caddy/nginx）。
 两者都写在 09 号文档「还欠真机验证」里。

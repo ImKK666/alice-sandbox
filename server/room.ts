@@ -38,15 +38,16 @@ import {
   timeoutPass,
   type DraftState,
 } from '../engine/draft/driver.ts';
-import { pickBest } from '../engine/draft/meeting.ts';
+import { pickBest, type PickPreference } from '../engine/draft/meeting.ts';
 import { positionIndex } from '../engine/flow.ts';
 import { nextQuarterGroup, YEAR_END_GROUP, YEAR_START_GROUP, type StepGroup } from '../engine/groups.ts';
 import { ownersEquity } from '../engine/ledger.ts';
 import { emergencyLoan, liquidationPlan } from '../engine/liquidate.ts';
 import { redactFor, viewFor } from '../engine/redact.ts';
 import type { Rules } from '../engine/rules.ts';
-import type { Advisor, YearPlan } from '../engine/seats/advisor.ts';
+import type { Advisor, Bid, YearPlan } from '../engine/seats/advisor.ts';
 import { createRuleBot } from '../engine/seats/rule-bot.ts';
+import { bidTag, planTag, type SeatDecision } from './llm/seat.ts';
 import type { Role, Session } from '../engine/session.ts';
 import { createInitialState } from '../engine/state.ts';
 import { stepModule } from '../engine/steps/index.ts';
@@ -98,6 +99,12 @@ export type SeatSlot = {
   readonly trialAds: readonly AdSpend[];
   readonly formalAds: readonly AdSpend[];
   readonly adsSubmittedRound: 'none' | 'trial' | 'formal';
+  /**
+   * 这一队的选单偏好（D11-3：出价那一次调用同时产出）。null = 真人，用兜底那份。
+   * 只有托管席位（RuleBot / 模型）会填 —— 真人自己点单，偏好只在「自动选完」时用得上。
+   */
+  readonly trialPrefs: PickPreference | null;
+  readonly formalPrefs: PickPreference | null;
 };
 
 export type PendingJoin = {
@@ -154,6 +161,22 @@ export type Room = {
   readonly nextId: number;
   /** D6 第三级：连续两年资不抵债出局 */
   readonly insolventYears: readonly { readonly seatId: string; readonly years: number }[];
+  /**
+   * M7：模型正在替某个托管席位想。**到点就不等了。**
+   *
+   * 房间是纯的 —— 网络调用在 `rooms.ts` 的 `pump()` 里发，答案回来时经
+   * `settleLlmPlan/Bid` 这两个纯转换写回来。这里存的只是「在等谁、等到什么时候」。
+   */
+  readonly llmWait: readonly LlmWait[];
+  /** M7：每次战略决策的来源与理由，给讲师控台。**不影响回放**（回放看 `moves`） */
+  readonly llmLog: readonly SeatDecision[];
+};
+
+/** 一次等待。`tag` 与 `SeatDecision.tag` 同一套（`plan:3` / `bid:3:trial`） */
+export type LlmWait = {
+  readonly seatId: string;
+  readonly tag: string;
+  readonly until: Deadline;
 };
 
 /** 两个时限随房间走，**不进 `Session`** —— Session 是喂给 `apply()` 的，加引擎不看的字段会让「同 seed 同结果」变得需要解释（同 R-33） */
@@ -190,6 +213,8 @@ export function createRoom(opts: RoomOptions): { room: Room; timings: Timings } 
     trialAds: [],
     formalAds: [],
     adsSubmittedRound: 'none' as const,
+    trialPrefs: null,
+    formalPrefs: null,
   }));
   return {
     room: {
@@ -214,6 +239,8 @@ export function createRoom(opts: RoomOptions): { room: Room; timings: Timings } 
       plans: [],
       nextId: 1,
       insolventYears: [],
+      llmWait: [],
+      llmLog: [],
     },
     timings: {
       groupTimeoutMs: opts.groupTimeoutMs ?? 0,
@@ -599,8 +626,25 @@ export function runGroup(room: Room, clock: Clock, timings: Timings): Room {
  *
  * 与 `runner.ts` 里那一段逐字同构 —— 联机和无头跑出来的必须是同一局，
  * 否则「批量模拟调出来的数值」在课堂上不成立。
+ *
+ * ---------------------------------------------------------------------------
+ * ⚠️ **只在季内清算**，年初 / 年末一律不动。
+ *
+ * `runner.ts` 里那一行是 `if (state.phase === 'quarter' && state.step >= 1) rescue()`，
+ * 联机这边原来漏了这个前提，后果比它看起来严重得多：
+ *
+ * 清算动作（变卖存货是季度第 17 步、应收贴现是第 19 步）带的 `step` 是**当前**步号。
+ * 在年末触发时那个步号根本对不上，`apply()` 于是把光标一路推到**下一年第 1 季第 17 步**
+ * 去安置它 —— **整个年初阶段被跳过去了，包括那一年的订货会**。
+ *
+ * 现象是「第 5 年全班都没有新订单」，而日志里一条错误都没有：
+ * 每一笔清算本身都是合法的，只是把流程拖快了 30 步。
+ * 这一条是接 AI 席位时才发现的 —— 全托管房间打完一整局，
+ * 调用统计上明晃晃地少了一年的出价（`bid:5:*` 一条都没有）。
  */
 function rescue(room: Room): Room {
+  // 年初、年末、订货会期间都不清算 —— 见上面那段
+  if (room.state.phase !== 'quarter' || room.state.step < 1) return room;
   let state = room.state;
   const moves: Move[] = [];
   for (const seat of state.seats) {
@@ -661,10 +705,133 @@ export function botAdvisor(): Advisor {
   return BOT;
 }
 
+/**
+ * 这一队今年的年度规划。
+ *
+ * **有记录就用记录，没有就现算一份规则的** —— 这一行早在 M5 就是这个形状，
+ * M7 接模型时一个字都没改：模型的答案落进 `room.plans` 就是「有记录」，
+ * 没落进来就是「没有」。所以「模型超时自动落回策略」不是一条异常分支，
+ * 是缓存未命中，与「学生还没点提交」走的是同一条路（M7 验收第 3 条）。
+ */
+export function planOf(room: Room, seatId: string): YearPlan {
+  return planFor(room, seatId);
+}
+
 function planFor(room: Room, seatId: string): YearPlan {
   const found = room.plans.find((p) => p.seatId === seatId);
   if (found !== undefined) return found.plan;
   return BOT.planYear(redactFor(seatId, room.state, room.rules, room.session), room.rules);
+}
+
+// ============================================================================
+// M7：等模型，但不等过头
+// ============================================================================
+//
+// 房间对模型的全部依赖就是下面这四个函数，加起来不到六十行。它们都是纯的：
+// 真的网络调用在 `rooms.ts` 的 `pump()` 里发（那一层本来就有 I/O），
+// 答案回来时经 `settleLlmPlan/Bid` 写回来。
+//
+// ⚠️ **等待上限必须远小于模型的超时**（`LlmSettings.timeoutMs` 默认 20 秒）。
+//    课堂上让三十个人一起看着屏幕等 20 秒是不可接受的；而 6 秒之内没回来，
+//    RuleBot 那一份 0 毫秒就能给出，学生看不出区别（M7 验收第 3 条）。
+//    等待到点之后模型才回来的答案会被**丢掉**，不是补用 —— 见 `settle()`。
+
+/** 等模型的上限。到点就用规则那份 */
+export const LLM_HOLD_MS = 6_000;
+
+/** 现在还在等模型吗（过期的不算）。屏障合拢前问这一句 */
+export function llmHolding(room: Room, clock: Clock): boolean {
+  return room.llmWait.some((wUnit) => !expired(clock, wUnit.until));
+}
+
+/** 挂一个等待。同一个 (席位, tag) 只挂一次 —— 重复发起是调用方的 bug，这里挡住 */
+export function awaitLlm(room: Room, seatId: string, tag: string, clock: Clock): Room {
+  if (room.llmWait.some((wUnit) => wUnit.seatId === seatId && wUnit.tag === tag)) return room;
+  return { ...room, llmWait: [...room.llmWait, { seatId, tag, until: deadlineIn(clock, LLM_HOLD_MS) }] };
+}
+
+/**
+ * 摘掉一个等待，并记一笔来源。
+ *
+ * `inTime` 的判据是「这个等待**还在且没过期**」。过期的等待条目不会自己消失
+ * （房间是纯的，没有定时器），所以这里必须自己看时钟 —— 否则一个 30 秒才回来的
+ * 答案会被当成准时的用掉，而那时投放表早就按规则那份算完了。
+ */
+function settle(
+  room: Room,
+  seatId: string,
+  tag: string,
+  decision: SeatDecision | null,
+  clock: Clock,
+): { readonly room: Room; readonly inTime: boolean } {
+  const mine = room.llmWait.find((wUnit) => wUnit.seatId === seatId && wUnit.tag === tag);
+  const next: Room = {
+    ...room,
+    // 顺手把过期的都清掉 —— 没有定时器，只能搭着别的转换做垃圾回收
+    llmWait: room.llmWait.filter((wUnit) => {
+      if (wUnit.seatId === seatId && wUnit.tag === tag) return false;
+      return !expired(clock, wUnit.until);
+    }),
+    llmLog: decision === null ? room.llmLog : [...room.llmLog, decision],
+  };
+  return { room: next, inTime: mine !== undefined && !expired(clock, mine.until) };
+}
+
+/** 放弃等待（没配 key、预算用完、调用挂了）。规则那份已经在缓存里等着 */
+export function dropLlm(
+  room: Room,
+  seatId: string,
+  tag: string,
+  decision: SeatDecision | null,
+  clock: Clock,
+): Room {
+  return settle(room, seatId, tag, decision, clock).room;
+}
+
+/**
+ * 模型给出了年度规划。
+ *
+ * 迟到的（等待已被摘掉）**直接丢**：那一刻广告投放表多半已经按规则那份算好了，
+ * 这时候换计划会得到「计划说主推 P3、投放表全押在 P1」的自相矛盾局面。
+ * 一致性比新鲜度重要。
+ */
+export function settleLlmPlan(
+  room: Room,
+  seatId: string,
+  plan: YearPlan,
+  decision: SeatDecision,
+  clock: Clock,
+): Room {
+  const r = settle(room, seatId, planTag(room.state.year), decision, clock);
+  if (!r.inTime) return r.room;
+  const plans = r.room.plans.some((p) => p.seatId === seatId)
+    ? r.room.plans.map((p) => (p.seatId === seatId ? { seatId, plan } : p))
+    : [...r.room.plans, { seatId, plan }];
+  return { ...r.room, plans };
+}
+
+/** 模型给出了这一轮的投放表与选单偏好。同样：迟到的丢掉 */
+export function settleLlmBid(
+  room: Room,
+  seatId: string,
+  round: 'trial' | 'formal',
+  bid: Bid,
+  decision: SeatDecision,
+  clock: Clock,
+): Room {
+  const r = settle(room, seatId, bidTag(room.state.year, round), decision, clock);
+  // 轮次已经翻过去了也算迟到 —— 拿正式轮的答案去填试探轮的表是错位
+  if (!r.inTime || r.room.draftRound !== round || r.room.draft !== null) return r.room;
+  return {
+    ...r.room,
+    seats: r.room.seats.map((s) =>
+      s.seatId === seatId
+        ? round === 'trial'
+          ? { ...s, trialAds: bid.ads, trialPrefs: bid.prefs, adsSubmittedRound: 'trial' as const }
+          : { ...s, formalAds: bid.ads, formalPrefs: bid.prefs, adsSubmittedRound: 'formal' as const }
+        : s,
+    ),
+  };
 }
 
 /** 托管席位在本组要提交的动作。走的是 RuleBot —— 与 golden CI 那条路径同一份 */
@@ -744,7 +911,14 @@ function maybeOpenDraft(room: Room): Room {
     trialHeat: [],
     turnDeadline: null,
     plans: state.seats.map((seat) => ({ seatId: seat.id, plan: planFor(opened, seat.id) })),
-    seats: room.seats.map((x) => ({ ...x, trialAds: [], formalAds: [], adsSubmittedRound: 'none' as const })),
+    seats: room.seats.map((x) => ({
+      ...x,
+      trialAds: [],
+      formalAds: [],
+      trialPrefs: null,
+      formalPrefs: null,
+      adsSubmittedRound: 'none' as const,
+    })),
   };
 }
 
@@ -774,6 +948,9 @@ export function submitAds(
 /** 广告全交齐了就开始挑单。这就是 D5 的**密封投放屏障** */
 function maybeStartSelection(room: Room, clock: Clock, timings: Timings): Room {
   if (room.draft !== null) return room;
+  // ★ 模型还在想就再等一下 —— 但最多 `LLM_HOLD_MS`，而不是模型的超时。
+  //   这一处是接模型对课堂节奏的**全部**影响：一个没有托管席位的房间永远不进这个分支。
+  if (llmHolding(room, clock)) return room;
   const round = room.draftRound;
   const waiting = room.seats.some((s) => {
     const seat = room.state.seats.find((x) => x.id === s.seatId);
@@ -786,13 +963,23 @@ function maybeStartSelection(room: Room, clock: Clock, timings: Timings): Room {
   // 托管席位的投放由 RuleBot 出（与 runner.ts 同一条路径）
   const seats = room.seats.map((s) => {
     if (s.adsSubmittedRound === round) return s;
-    const bid = BOT.bid(redactFor(s.seatId, room.state, room.rules, room.session), planFor(room, s.seatId), room.rules, null);
+    // 正式轮把试探轮的热度交给它 —— 与 runner.ts 的 `feedbackOf` 同一份信息
+    const trial = round === 'formal' ? { heat: room.trialHeat, wouldWin: 0 } : null;
+    const bid = BOT.bid(redactFor(s.seatId, room.state, room.rules, room.session), planFor(room, s.seatId), room.rules, trial);
     return round === 'trial'
-      ? { ...s, trialAds: bid.ads, adsSubmittedRound: 'trial' as const }
-      : { ...s, formalAds: bid.ads, adsSubmittedRound: 'formal' as const };
+      ? { ...s, trialAds: bid.ads, trialPrefs: bid.prefs, adsSubmittedRound: 'trial' as const }
+      : { ...s, formalAds: bid.ads, formalPrefs: bid.prefs, adsSubmittedRound: 'formal' as const };
   });
 
-  const ads = seats.map((s) => ({ seatId: s.seatId, ads: round === 'trial' ? s.trialAds : s.formalAds }));
+  // ★ prefs 要跟着 ads 一起进订货会：D11-3 的「一次调用产出两样」在联机这条路上
+  //   原来只用了 ads 那一半，托管席位于是拿真人兜底偏好去选单（见 driver.ts 那段注释）
+  const ads = seats.map((s) => ({
+    seatId: s.seatId,
+    ads: round === 'trial' ? s.trialAds : s.formalAds,
+    ...(round === 'trial'
+      ? s.trialPrefs === null ? {} : { prefs: s.trialPrefs }
+      : s.formalPrefs === null ? {} : { prefs: s.formalPrefs }),
+  }));
   return openTurn({ ...room, seats, draft: startDraft(round, room.state, room.rules, room.session, ads) }, clock, timings);
 }
 
@@ -929,6 +1116,16 @@ export function tick(room: Room, clock: Clock, timings: Timings): { room: Room; 
         changed = true;
       }
     }
+    // ★ 一轮刚挑完就**收手**，把下面那两个分支留到下一次心跳。
+    //
+    //   与 `maybeOpenDraft` 之后那个 `return` 是同一条道理：轮次刚翻过去的这一瞬间，
+    //   调用方（`rooms.ts` 的 pump）还没有机会为新的一轮做任何准备。
+    //   原来会在同一次 tick 里接着跑 `maybeStartSelection`，于是**正式轮的投放表
+    //   当场就被 RuleBot 填掉了** —— AI 席位永远等不到问模型的机会，
+    //   而正式轮恰恰是真花钱、真拿单的那一轮。
+    //   现象只在「全托管房间打完一整局」时才看得出来：调用量少了一半，
+    //   而每一次调用本身都是成功的，统计上一点异常都没有。
+    if (next.draft === null) return { room: next, changed: true };
   }
 
   // 广告投放阶段：托管席位自己交，交齐就开挑
@@ -947,7 +1144,10 @@ export function tick(room: Room, clock: Clock, timings: Timings): { room: Room; 
 
     const due = expired(clock, next.groupDeadline);
     const anyoneSeated = next.seats.some((s) => s.token !== '' && s.controller === 'human');
-    if ((barrierMet(next) && (anyoneSeated || allBots(next))) || due) {
+    // 组倒计时到点（`due`）**照推不误**：讲师定的节奏优先于模型。
+    // 只有「大家都交齐了、纯粹在等 AI」这一种情况才多等一会儿。
+    const holding = llmHolding(next, clock);
+    if ((barrierMet(next) && !holding && (anyoneSeated || allBots(next))) || due) {
       next = runGroup(next, clock, timings);
       changed = true;
     }

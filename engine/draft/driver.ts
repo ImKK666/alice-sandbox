@@ -99,7 +99,20 @@ export function startDraft(
   game: GameState,
   rules: Rules,
   session: Session,
-  ads: readonly { readonly seatId: string; readonly ads: readonly AdSpend[] }[],
+  ads: readonly {
+    readonly seatId: string;
+    readonly ads: readonly AdSpend[];
+    /**
+     * 这一队的选单偏好。**不给就用真人兜底那份。**
+     *
+     * D11-3 定的是「出价调用**同时产出**一组选单偏好权重，选单由规则按权重执行」。
+     * 无头那条路（`runner.ts` 的 `bidderOf`）一直是这么走的，联机这条路原来
+     * 一律塞 `HUMAN_FALLBACK_PREFS` —— 于是托管席位在联机里会去抢它明明接不下的大单，
+     * 而在批量跑局里不会。同一局在两条路上打出两种结果，数值平衡就白调了。
+     * 真人席位仍然不给（他们自己点单，偏好函数只在「自动选完剩下的」时才用到）。
+     */
+    readonly prefs?: PickPreference;
+  }[],
 ): DraftState {
   const year = game.year;
   const poolRng = seedRng(`${session.seed}:pool:${year}`);
@@ -108,7 +121,7 @@ export function startDraft(
   const bidders: Bidder[] = game.seats.map((seat) => ({
     seatId: seat.id,
     ads: ads.find((a) => a.seatId === seat.id)?.ads ?? [],
-    prefs: HUMAN_FALLBACK_PREFS,
+    prefs: ads.find((a) => a.seatId === seat.id)?.prefs ?? HUMAN_FALLBACK_PREFS,
     marketAccess: seat.marketAccess,
     isoQualified: seat.isoQualified,
     priorYearEquityFen: seat.priorYearEquityFen,

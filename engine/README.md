@@ -47,12 +47,13 @@ node engine/cli.ts --batch 200 --seed 1                               # 批量�
 | `snapshot.ts` | 规范化序列化 / 快照 / 沙箱 fork / 季内撤销栈 |
 | `replay.ts` | 把 golden 当指令流重放（零 node 依赖，浏览器里也能跑回归） |
 | `redact.ts` | ★**唯一出站遮蔽计算**。`viewFor()`（真人客户端，宽）+ `redactFor()`（机器人，窄）—— 后者由前者投影出来，一处计算两种形状（M5 R-36） |
+|  | 密封由 `test/redact.test.ts`（手写几组）+ `test/redact.property.test.ts`（**要改哪些字段从 `Seat` 对象上现取**，M7 验收第 1 条）两条一起守 |
 | `runner.ts` | 无头对局编排：六年全流程 + 订货会两轮 + 破产三级台阶 |
 | `liquidate.ts` | D6 的清算梯度与高利贷（只产出动作，全部经 apply 落地） |
 | `draft/pool.ts` | 订单池生成（04 §2-4） |
 | `draft/meeting.ts` | 按格排序 + 蛇形轮次撮合 + 三级平手裁决（04 §2-5） |
 | `draft/driver.ts` | ★同一场撮合的**可暂停**版本：真人一张一张挑。单机 / 联机 / 无头三条路径共用（M5 R-34） |
-| `seats/advisor.ts` | D9/D14 的席位抽象。v1 只有 RuleBot，M7 加 LlmBot 时引擎一行不动 |
+| `seats/advisor.ts` | D9/D14 的席位抽象。v1 只有 RuleBot；M7 的 AI 席位实现在 `server/llm/`，引擎只多了 `startDraft` 的一个可选 `prefs` 参数 |
 | `seats/rule-bot.ts` | 规则机器人。**不用任何随机**，决策是观测的纯函数 |
 | `cli.ts` | 无头入口。**引擎层唯一允许 import `node:` 的文件** |
 | `steps/kit.ts` | 步函数的共用工具与统一形状 |

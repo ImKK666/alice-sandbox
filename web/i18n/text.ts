@@ -801,6 +801,22 @@ export const T = {
         statNone: '这一局还没调用过',
         save: '保存',
         saved: '已保存',
+
+        // AI 席位做过的决定
+        decisions: 'AI 席位做了什么决定',
+        decisionsHint: '★ 只有你看得到 —— 里面是各队的主推产品和广告预算，学生看到就等于抄答案',
+        decisionsNone: '这一局还没有 AI 席位做过决定。把某一队「转托管」就会开始',
+        decisionSeat: '席位',
+        decisionWhen: '哪一步',
+        decisionSource: '来源',
+        decisionReason: '它自己说的理由',
+        decisionPlan: (year: number) => `第 ${year} 年年度规划`,
+        decisionBid: (year: number, formal: boolean) => `第 ${year} 年订货会·${formal ? '正式轮' : '试探轮'}`,
+        sourceLlm: 'AI',
+        sourceRepaired: 'AI（修过）',
+        sourceFallback: '规则兜底',
+        hit: (pct: number) => `命中率 ${pct}%`,
+        hitLow: '低于 70% 说明模型或 prompt 有问题 —— 学生此刻面对的其实是规则机器人',
       },
 
       sectionDanger: '危险操作',

@@ -39,6 +39,7 @@ import {
   type Timings,
 } from './room.ts';
 import { createFrameLog, type FrameLog } from './stream.ts';
+import type { LlmBridge } from './llm/bridge.ts';
 
 /** 一条连接。同一席位可以有多个（一队开了两个标签页） */
 export type Conn = {
@@ -65,6 +66,11 @@ export type RuntimeOptions = Omit<RoomOptions, 'code' | 'hostToken'> & {
   readonly clock?: Clock;
   /** 建这个房间的讲师会话。用于「只有建房的人能管它」 */
   readonly owner?: string;
+  /**
+   * M7：AI 席位的接线。**不给就是没有 AI** —— 那时这个文件与 M7 之前逐字节相同。
+   * 由 `hub.ts` 造一个共用的（设置、预算、统计都是全服务器一份），房间只借用。
+   */
+  readonly llm?: LlmBridge;
 };
 
 export type RoomRuntime = {
@@ -75,6 +81,8 @@ export type RoomRuntime = {
   room(): Room;
   patch(next: Room): void;
   pump(force?: boolean): void;
+  /** 异步答复写回来（M7 的模型答复走这里）。传函数，不传快照 */
+  update(mutate: (room: Room) => Room): void;
   broadcast(): void;
   frame(seatId: string, full: boolean): Frame;
   frames(seatId: string): FrameLog;
@@ -223,10 +231,28 @@ export function createRuntime(opts: RuntimeOptions): RoomRuntime {
     writer.checkpoint(room.state, movesWritten);
   };
 
+  /**
+   * 异步答复写回房间。
+   *
+   * 传的是**函数**不是新房间：模型回来时房间早就不是发问时那一份了
+   * （学生还在提交、倒计时还在走）。拿旧快照整个盖回去会把这中间的一切抹掉。
+   */
+  const update = (mutate: (r: Room) => Room): void => {
+    if (isClosed) return;
+    const before = room;
+    room = mutate(room);
+    if (room === before) return;
+    lastSeen = clock.now();
+    persist();
+    broadcast();
+  };
+
   const pump = (force = false): void => {
     if (isClosed) return;
     const before = room;
     room = takeOverOffline(room, clock, opts.offlineGraceMs ?? 30_000);
+    // ★ 必须在 tick **之前**：挂上等待，屏障才知道「还有人在想」
+    if (opts.llm !== undefined) room = opts.llm.schedule(room, clock, update);
     const t = tick(room, clock, timings);
     room = t.room;
     persist();
@@ -258,6 +284,7 @@ export function createRuntime(opts: RuntimeOptions): RoomRuntime {
       lastSeen = clock.now();
     },
     pump,
+    update,
     broadcast,
     frame,
     frames: (seatId) => streamOf(seatId).log,

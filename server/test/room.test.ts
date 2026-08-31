@@ -188,6 +188,32 @@ test('全托管的房间能自己把六年打完 —— 屏障不会因为「没
   assert.ok(room.moves.length > 100, '移动日志应当记满整局');
 });
 
+test('★ 每一年都要开成订货会 —— 年末清算不许把光标拖过年初', () => {
+  // 真 bug（M7 第 2 阶段发现）：`rescue()` 少了 `runner.ts` 里那个
+  // 「只在季内清算」的前提。清算动作带的步号是**当前**步号，在年末触发时对不上，
+  // `apply()` 于是把光标一路推到下一年 Q1 第 17 步去安置它 ——
+  // **整个年初阶段连同那一年的订货会被跳过去**。
+  //
+  // 现象是「第 5 年全班都没有新订单」，而日志里一条错误都没有：
+  // 每一笔清算本身都合法，只是把流程拖快了 30 步。
+  // 判据用「每年都开过一次订货会」而不是「rescue 没被调用」——
+  // 前者是要的结果，后者是这一次的实现。
+  const clock = manualClock();
+  const { room: base, timings } = setup(3);
+  let room = startPlaying(base, clock, timings);
+  for (const s of room.seats) room = setController(room, s.seatId, 'bot');
+
+  const meetings = new Set<number>();
+  let guard = 0;
+  while (room.state.phase !== 'finished' && guard++ < 5000) {
+    clock.advance(100);
+    room = tick(room, clock, timings).room;
+    if (room.roomPhase === 'draft') meetings.add(room.state.year);
+  }
+  // 第一年没有订货会（两张赠单直接给），第 2~6 年每年一场
+  assert.deepEqual([...meetings].sort((a, b) => a - b), [2, 3, 4, 5, 6]);
+});
+
 test('讲师修正走正规 action：带 cause:instructor、带理由、进日志', () => {
   const clock = manualClock();
   const { room: base, timings } = setup(2);

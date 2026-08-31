@@ -25,6 +25,8 @@ import { RULES } from '../engine/rules.ts';
 import type { Rules } from '../engine/rules.ts';
 import { DEV_SESSION, withOverrides, type Session } from '../engine/session.ts';
 import { createAuth, clearCookie, readCookie, sessionCookie, type Auth } from './auth.ts';
+import { createLlmBridge } from './llm/bridge.ts';
+import { hitRate } from './llm/seat.ts';
 import { createLlmService, selfCheck } from './llm/service.ts';
 import type { Transport } from './llm/transport.ts';
 import { S } from './text.ts';
@@ -138,6 +140,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
     ...(opts.llmTransport === undefined ? {} : { transport: opts.llmTransport }),
     ...(process.env.GEMINI_API_KEY === undefined ? {} : { envKey: process.env.GEMINI_API_KEY }),
   });
+  /**
+   * AI 席位的接线。**全服务器一份** —— 设置、预算、统计都是一份，
+   * 而房间只是借用它。讲师控台上那个「这一局用得怎么样」统计的就是它。
+   */
+  const llmBridge = createLlmBridge({ service: llm });
+
   const startedWall = clock.wall();
 
   // M5 那条兼容路径：`hostToken` 直接当一个已登录的会话用，测试与 `--open` 靠它
@@ -168,6 +176,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
       rules,
       session: baseSession({ teamCount: names.length, ...over.session }),
       seatNames: names,
+      llm: llmBridge,
       ...(injectedClock(over) === undefined ? {} : { clock: injectedClock(over) as Clock }),
       ...(over.code === undefined ? (opts.code === undefined ? {} : { code: opts.code }) : { code: over.code }),
       ...(over.groupTimeoutMs === undefined
@@ -341,11 +350,38 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
   //
   // 三个端点，全部要讲师身份。⚠️ **一个都不回传 apiKey** —— 控台只看得到
   // `hasKey` 和末四位。改 key 是整条覆盖，读不出来。
-  const llmState = (): LlmStateResponse => ({ ok: true, settings: llm.view(), stats: llm.stats() });
+  /**
+   * AI 席位这一局做过的决定。**跟着当前房间走** —— 与 `/api/host/diagnostics`
+   * 同一个取房间的方式。没选房间就只有全局的设置和统计。
+   *
+   * 只到讲师这里为止：里面有各队的主推产品和广告预算，那是密封信息。
+   */
+  const llmState = (req: IncomingMessage): LlmStateResponse => {
+    const rt = roomFor(req);
+    const room = rt?.room();
+    const log = room?.llmLog ?? [];
+    const nameOf = (seatId: string): string =>
+      room?.seats.find((s) => s.seatId === seatId)?.name ?? seatId;
+    return {
+      ok: true,
+      settings: llm.view(),
+      stats: llm.stats(),
+      // 最近的在前，最多 40 条 —— 讲师要看的是「现在这一局怎么样」
+      decisions: [...log].reverse().slice(0, 40).map((d) => ({
+        seatId: d.seatId,
+        name: nameOf(d.seatId),
+        tag: d.tag,
+        source: d.source,
+        reason: d.reason,
+        latencyMs: d.latencyMs,
+      })),
+      hitRate: hitRate(log),
+    };
+  };
 
   const handleLlmState = (req: IncomingMessage, res: ServerResponse): void => {
     if (hostSession(req) === null) return sendJson(res, 403, { ok: false });
-    sendJson(res, 200, llmState());
+    sendJson(res, 200, llmState(req));
   };
 
   const handleLlmUpdate = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -354,7 +390,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
       return sendJson(res, 403, { ok: false });
     }
     llm.update(body.patch ?? {});
-    sendJson(res, 200, llmState());
+    sendJson(res, 200, llmState(req));
   };
 
   /**
@@ -367,7 +403,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
     const body = await readJson<{ hostToken?: string }>(req);
     if (hostSession(req, body ?? undefined) === null) return sendJson(res, 403, { ok: false });
     const result = await selfCheck(llm);
-    sendJson(res, 200, { ...result, settings: llm.view(), stats: llm.stats() });
+    sendJson(res, 200, { ...result, ...llmState(req) });
   };
 
   const handleDiagnostics = (req: IncomingMessage, res: ServerResponse): void => {

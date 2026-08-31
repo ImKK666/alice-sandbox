@@ -453,8 +453,29 @@ export type LlmUpdateRequest = {
   readonly patch: Partial<LlmSettings> & { readonly apiKey?: string };
 };
 
+/**
+ * AI 席位的一次战略决策。
+ *
+ * ⚠️ **只发给讲师。** 里面是那一队今年打算主推什么、投多少广告 ——
+ * 那正是 D5 要密封的东西。混进 `RoomInfo` 广播出去，别队就能照着抄。
+ */
+export type LlmSeatDecision = {
+  readonly seatId: string;
+  readonly name: string;
+  /** `plan:3` / `bid:3:trial` */
+  readonly tag: string;
+  readonly source: string;
+  /** 模型自己写的那句「为什么这么定」。讲师可以直接念给学生听（D9） */
+  readonly reason: string;
+  readonly latencyMs: number;
+};
+
 export type LlmStateResponse = {
   readonly ok: boolean;
   readonly settings: LlmSettingsView;
   readonly stats: LlmStats;
+  /** 当前房间里 AI 席位做过的决定，**最近的在前**。没选房间就是空 */
+  readonly decisions: readonly LlmSeatDecision[];
+  /** 命中率（`llm` + `llm_repaired` 占比）。M7 验收第 4 条要求 ≥ 70% */
+  readonly hitRate: number;
 };

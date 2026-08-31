@@ -273,8 +273,24 @@ try {
 
   // LLM 设置面板（M7）。它首屏是「还在拉设置」那一屏 —— SSR 里 fetch 跑不了，
   // 所以渲出来的正是讲师打开控台第一眼看到的东西，那一屏也得渲得对
-  const { LlmPanel } = await server.ssrLoadModule('/net/LlmPanel.tsx');
+  const { LlmPanel, Decisions } = await server.ssrLoadModule('/net/LlmPanel.tsx');
   ok('LlmPanel · 讲师控台的 AI 设置', renderToString(h(LlmPanel, { hostToken: 'tok' })));
+
+  // AI 席位做过的决定（M7 第 2 阶段）。首屏那一屏渲不到这张表，所以单独渲一次 ——
+  // 讲师真正会盯着看的就是它
+  ok('LlmPanel · AI 席位做了什么（空）', renderToString(h(Decisions, { rows: [] })));
+  ok(
+    'LlmPanel · AI 席位做了什么（三条）',
+    renderToString(
+      h(Decisions, {
+        rows: [
+          { seatId: 'S2', name: '乙队', tag: 'plan:3', source: 'llm', reason: '国内市场单价高，今年押它', latencyMs: 820 },
+          { seatId: 'S2', name: '乙队', tag: 'bid:3:trial', source: 'llm_repaired', reason: '先试探两格', latencyMs: 1400 },
+          { seatId: 'S3', name: '丙队', tag: 'bid:3:formal', source: 'llm_fallback', reason: '', latencyMs: 20_000 },
+        ],
+      }),
+    ),
+  );
 
   // 冻结遮罩：M5 验收第 5 条要它在一秒内出现在 30 块屏幕上，那它先得渲得出来
   ok(

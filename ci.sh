@@ -43,7 +43,7 @@ node --test web/test/*.test.ts
 step "6/11  单元测试 · 服务端（冻结即暂停时钟 / 组屏障 / 密封 / 帧缓冲 / 崩溃恢复 / 访问控制 / 存档 / LLM 地基）"
 # ⚠️ llm.test.ts 一个网络请求都不发（传输是注入的）—— M7 验收第 5 条：
 #    golden CI 不许因为网断了或者模型改版而变红。
-node --test server/test/clock.test.ts server/test/room.test.ts server/test/stream.test.ts server/test/persist.test.ts server/test/m6.test.ts server/test/llm.test.ts
+node --test server/test/clock.test.ts server/test/room.test.ts server/test/stream.test.ts server/test/persist.test.ts server/test/m6.test.ts server/test/llm.test.ts server/test/llm-seat.test.ts
 
 step "7/11  端到端：真起 HTTP + SSE，M5 七条验收逐条检验（含 kill -9 恢复）"
 node --test server/test/e2e.test.ts

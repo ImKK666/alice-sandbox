@@ -25,6 +25,7 @@ import { T } from '../i18n/text.ts';
 import type {
   LlmCheckResult,
   LlmFeature,
+  LlmSeatDecision,
   LlmSettingsView,
   LlmStats,
 } from '../../server/protocol.ts';
@@ -35,6 +36,64 @@ export type LlmPanelProps = {
 };
 
 const FEATURES: readonly LlmFeature[] = ['seat', 'review', 'advisor', 'debrief'];
+
+/** M7 验收第 4 条的那条线。低于它，学生面对的其实是规则机器人 */
+const HIT_FLOOR = 70;
+
+/** `plan:3` / `bid:3:formal` → 说人话 */
+function whenText(tag: string): string {
+  const L = T.net.host.llm;
+  const [kind, year, round] = tag.split(':');
+  const y = Number(year);
+  if (kind === 'plan') return L.decisionPlan(y);
+  return L.decisionBid(y, round === 'formal');
+}
+
+function sourceText(source: string): { readonly label: string; readonly cls: string } {
+  const L = T.net.host.llm;
+  if (source === 'llm') return { label: L.sourceLlm, cls: 'badge good' };
+  if (source === 'llm_repaired') return { label: L.sourceRepaired, cls: 'badge' };
+  return { label: L.sourceFallback, cls: 'badge bad' };
+}
+
+/**
+ * AI 席位做过的决定。
+ *
+ * 这一块是 D9 那句「AI 的决策理由可以记录并展示给学生，比黑盒规则 AI 更可解释」
+ * 的落点 —— 老师能直接念出「这家 AI 为什么在第三年押国内市场」。
+ * 但**只在讲师这一屏**：里面是各队的主推产品和广告预算，那是 D5 密封的东西。
+ */
+export function Decisions({ rows }: { readonly rows: readonly LlmSeatDecision[] }): React.JSX.Element {
+  const L = T.net.host.llm;
+  if (rows.length === 0) return <p className="hint">{L.decisionsNone}</p>;
+  return (
+    <table className="compact">
+      <thead>
+        <tr>
+          <th>{L.decisionSeat}</th>
+          <th>{L.decisionWhen}</th>
+          <th>{L.decisionSource}</th>
+          <th>{L.decisionReason}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((d, i) => {
+          const src = sourceText(d.source);
+          return (
+            <tr key={`${d.seatId}-${d.tag}-${i}`}>
+              <td>{d.name}</td>
+              <td>{whenText(d.tag)}</td>
+              <td>
+                <span className={src.cls}>{src.label}</span> {d.latencyMs}ms
+              </td>
+              <td>{d.reason}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
 
 function featureText(f: LlmFeature): { readonly name: string; readonly hint: string } {
   const L = T.net.host.llm;
@@ -89,14 +148,26 @@ export function LlmPanel({ hostToken }: LlmPanelProps): React.JSX.Element {
   const [check, setCheck] = useState<LlmCheckResult | null>(null);
   const [saved, setSaved] = useState(false);
   const [advanced, setAdvanced] = useState(false);
+  const [decisions, setDecisions] = useState<readonly LlmSeatDecision[]>([]);
+  const [hit, setHit] = useState(0);
 
   useEffect(() => {
-    void (async () => {
+    // AI 席位每年才做几个决定，10 秒刷一次够了 —— 讲师控台不该为它一直在轮询
+    let alive = true;
+    const load = async (): Promise<void> => {
       const s = await llmState(hostToken);
-      if (s === null) return;
+      if (s === null || !alive) return;
       setView(s.settings);
       setStats(s.stats);
-    })();
+      setDecisions(s.decisions);
+      setHit(s.hitRate);
+    };
+    void load();
+    const timer = setInterval(() => void load(), 10_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
   }, [hostToken]);
 
   if (view === null) return <div className="card">{T.net.host.llm.section}</div>;
@@ -106,6 +177,8 @@ export function LlmPanel({ hostToken }: LlmPanelProps): React.JSX.Element {
     if (s === null) return;
     setView(s.settings);
     setStats(s.stats);
+    setDecisions(s.decisions);
+    setHit(s.hitRate);
     setSaved(true);
   };
 
@@ -305,6 +378,18 @@ export function LlmPanel({ hostToken }: LlmPanelProps): React.JSX.Element {
       <h4 style={{ marginTop: '14px' }}>{L.stats}</h4>
       <p className="hint">{L.statsHint}</p>
       {stats !== null && <Stats stats={stats} />}
+
+      {/* ⑥ AI 席位做了什么 —— 只有讲师看得到 */}
+      <h4 style={{ marginTop: '14px' }}>
+        {L.decisions}{' '}
+        {decisions.length > 0 && (
+          <span className={hit >= HIT_FLOOR ? 'badge good' : 'badge bad'}>{L.hit(hit)}</span>
+        )}
+      </h4>
+      <p className="hint">{L.decisionsHint}</p>
+      {decisions.length > 0 && hit < HIT_FLOOR && <p className="errors">{L.hitLow}</p>}
+      <Decisions rows={decisions} />
+
       {saved && <p className="hint">{L.saved}</p>}
     </div>
   );
