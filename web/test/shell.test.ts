@@ -93,3 +93,26 @@ test('花括号是配平的 —— 多一个少一个都会让后面所有规则
   }
   assert.equal(depth, 0, `少了 ${depth} 个 }`);
 });
+
+// ============================================================================
+// ③ 讲师控台必须有一条不占席位的路
+// ============================================================================
+//
+// 真机上撞出来的：老师建完房停在那一屏，学生停在「等讲师放行」，
+// 而屏幕上**根本没有任何地方能同意**。默认配置就是审批入队开着的，
+// 所以这是每节课的第一步 —— 而它当时是断的。
+//
+// 判据用「控台需要什么」而不是「按钮在不在」：只要它只吃 RoomInfo，
+// 就一定能靠轮询 `/api/room` 拿到，也就一定不需要 seatToken。
+
+test('★ 讲师控台只吃 RoomInfo —— 所以它不需要席位令牌', async () => {
+  const src = readFileSync(fileURLToPath(new URL('../net/Host.tsx', import.meta.url)), 'utf8');
+  assert.ok(src.includes('export function HostConsole'), '控台要有一个独立入口组件');
+  // 它靠轮询公开的房间状态活着，不碰 SSE（SSE 要 seatToken，那就又得占席位了）
+  assert.ok(src.includes('fetchRoomInfo'), '控台该轮询 /api/room');
+  assert.ok(!src.includes('openStream'), '控台一旦接 SSE 就又需要席位令牌了');
+});
+
+// 「建房那一屏有没有进控台的入口」这一条不在这里 ——
+// 源码里搜一个变量名太弱（改个名就绕过去了）。它落在 `tools/render-smoke.mjs`：
+// **把那一屏真渲出来，在 HTML 里找那个按钮的文案**。

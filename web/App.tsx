@@ -18,12 +18,14 @@ import { RULES, type Rules } from '../engine/rules.ts';
 import { DEV_SESSION, withOverrides, type Disclosure, type ReportMode, type Session } from '../engine/session.ts';
 import type { Action, GameState, Seat } from '../engine/types.ts';
 import { FEN_PER_W } from '../engine/money.ts';
+import { DEFAULT_ANIMATION, type AnimationSettings } from './board/animate.ts';
 import { Money } from './components/Money.tsx';
 import { formatW } from './components/money.ts';
 import { DISCLOSURE_NAMES, REPORT_MODE_HINTS, REPORT_MODE_NAMES, T } from './i18n/text.ts';
 import { InstructorConsole } from './instructor/Console.tsx';
 import { Meeting } from './meeting/Meeting.tsx';
 import { modeAfterProbe, probeRoom } from './net/client.ts';
+import { HostConsole } from './net/Host.tsx';
 import { Join } from './net/Join.tsx';
 import { Projector } from './net/Projector.tsx';
 import { Online } from './net/Online.tsx';
@@ -305,11 +307,13 @@ type Tab = 'play' | 'reports' | 'review' | 'instructor';
  * 讲师令牌走 URL 的 `?host=` —— 服务端启动时在控制台打印一次，
  * 老师从终端复制一次网址就够了，不用在界面上输一串 32 位十六进制。
  */
-type Mode = { readonly kind: 'probing' } | { readonly kind: 'offline' } | { readonly kind: 'join' } | {
-  readonly kind: 'online';
-  readonly seatId: string;
-  readonly seatToken: string;
-};
+type Mode =
+  | { readonly kind: 'probing' }
+  | { readonly kind: 'offline' }
+  | { readonly kind: 'join' }
+  /** ★ 讲师控台，**不占席位**。原来要坐进一支队伍才进得去，见 Host.tsx 的 HostConsole */
+  | { readonly kind: 'console'; readonly code: string }
+  | { readonly kind: 'online'; readonly seatId: string; readonly seatToken: string };
 
 /**
  * 顶层分路。
@@ -338,6 +342,7 @@ function Classroom({ hostRequested }: { readonly hostRequested: boolean }): Reac
   const [mode, setMode] = useState<Mode>({ kind: 'probing' });
   const [seats, setSeats] = useState<readonly SeatSummary[]>([]);
   const [hostToken, setHostToken] = useState('');
+  const [animation, setAnimation] = useState<AnimationSettings>(DEFAULT_ANIMATION);
 
   useEffect(() => {
     let cancelled = false;
@@ -364,9 +369,21 @@ function Classroom({ hostRequested }: { readonly hostRequested: boolean }): Reac
           hostRequested={hostRequested}
           onJoined={(seatId, seatToken) => setMode({ kind: 'online', seatId, seatToken })}
           onHost={(token) => setHostToken(token)}
+          onConsole={(code) => setMode({ kind: 'console', code })}
           onOffline={() => setMode({ kind: 'offline' })}
         />
       </div>
+    );
+  }
+  if (mode.kind === 'console') {
+    return (
+      <HostConsole
+        hostToken={hostToken}
+        code={mode.code}
+        animation={animation}
+        onAnimation={setAnimation}
+        onBack={() => setMode({ kind: 'join' })}
+      />
     );
   }
   if (mode.kind === 'online') {

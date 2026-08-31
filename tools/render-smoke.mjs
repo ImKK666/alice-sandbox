@@ -275,16 +275,43 @@ try {
   // 所以渲出来的正是讲师打开控台第一眼看到的东西，那一屏也得渲得对
   // 讲师登录之后的第一屏。★ AI 设置就在这里 —— 老师不必先占一个席位才配得了 key
   const { HostRooms } = await server.ssrLoadModule('/net/Join.tsx');
+
+  // ★ 不用坐下的讲师控台。真机上撞出来的：老师停在建房那一屏，
+  //   学生停在「等讲师放行」，而屏幕上根本没有任何地方能同意
+  const { HostConsole } = await server.ssrLoadModule('/net/Host.tsx');
   ok(
-    'HostRooms · 讲师登录后的第一屏（建房 + AI 设置）',
+    'HostConsole · 讲师控台独立入口（首屏：还在读房间）',
     renderToString(
-      h(HostRooms, {
-        token: 'tok',
-        rooms: [{ code: 'ABC123', year: 2, quarter: 3, seats: 6, online: 4, frozen: false, canArchive: false, progress: 120 }],
-        onRefresh: async () => undefined,
+      h(HostConsole, {
+        hostToken: 'tok',
+        code: 'ABC123',
+        animation: DEFAULT_ANIMATION,
+        onAnimation: noop,
+        onBack: noop,
       }),
     ),
   );
+
+  // ★★ 真机上撞出来的：老师建完房停在那一屏，学生停在「等讲师放行」，
+  //    而屏幕上**根本没有任何地方能同意**。默认配置就是审批入队开着的，
+  //    所以这是每节课的第一步，而它当时是断的。
+  //    判据落在**渲出来的 HTML 里有没有那个入口**，不是源码里有没有那个变量名。
+  const { T } = await server.ssrLoadModule('/i18n/text.ts');
+  const roomsHtml = renderToString(
+    h(HostRooms, {
+      token: 'tok',
+      rooms: [{ code: 'ABC123', year: 2, quarter: 3, seats: 6, online: 4, frozen: false, canArchive: false, progress: 120 }],
+      onRefresh: async () => undefined,
+      onConsole: noop,
+    }),
+  );
+  ok('HostRooms · 讲师登录后的第一屏（建房 + AI 设置 + 进控台）', roomsHtml);
+  if (!roomsHtml.includes(T.net.host.enterConsole)) {
+    console.error('  ✗ 讲师建房那一屏没有进控台的入口 —— 老师看不到「放行」，学生永远停在等待页');
+    failed++;
+  } else {
+    console.log('  ✓ 讲师那一屏有进控台的路（回归：学生卡在「等讲师放行」而老师无处可点）');
+  }
 
   const { LlmPanel, Decisions } = await server.ssrLoadModule('/net/LlmPanel.tsx');
   ok('LlmPanel · 讲师控台的 AI 设置', renderToString(h(LlmPanel, { hostToken: 'tok' })));

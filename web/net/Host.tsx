@@ -23,14 +23,14 @@
 // 那本来只出现在向导页，而老师看的是这一页，等于看不到），
 // 底下一个用红边框圈出来的危险区。
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { AnimationSettings } from '../board/animate.ts';
 import { MoneyInput } from '../components/MoneyInput.tsx';
 import { formatW } from '../components/money.ts';
 import { DISCLOSURE_NAMES, REPORT_MODE_NAMES, T } from '../i18n/text.ts';
 import type { HostCommand, PendingJoinInfo, RoomInfo } from '../../server/protocol.ts';
-import { copyText, diagnosticsUrl, hostCommand, standingsUrl } from './client.ts';
+import { copyText, diagnosticsUrl, fetchRoomInfo, hostCommand, standingsUrl } from './client.ts';
 import { LlmPanel } from './LlmPanel.tsx';
 
 export type HostPanelProps = {
@@ -348,6 +348,78 @@ export function HostPanel({ hostToken, room, animation, onAnimation }: HostPanel
             {T.net.closeRoom}
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// ★ 不用坐下的讲师控台
+// ============================================================================
+
+/**
+ * 讲师控台，**独立入口**。
+ *
+ * 原来 `<HostPanel>` 只挂在联机对局页的一个标签页上，而那个页面要
+ * `seatToken` 才进得去 —— 也就是说**老师必须先占掉一支队伍的席位**，
+ * 才看得到「放行」「冻结」「转托管」这些东西。
+ *
+ * 后果是真实发生过的：学生点了进入、停在「等讲师放行」，
+ * 而老师停在建房那一屏，**屏幕上根本没有任何地方能同意**。
+ * 默认配置就是审批入队开着的，所以这条路是每节课的第一步。
+ *
+ * 它只需要 `RoomInfo`（几百字节、没有令牌、没有任何一队的金额），
+ * 轮询 `/api/room?code=` 就够 —— 不需要 SSE，也就不需要席位。
+ *
+ * ⚠️ 轮询**只写 `room` 这一个状态**。控台里那几个输入框（上帝模式的金额与理由）
+ *    是各自的局部状态，刷新碰不到它们 —— 这条规矩是被「边输入边消失」教会的。
+ */
+export function HostConsole(props: {
+  readonly hostToken: string;
+  readonly code: string;
+  readonly animation: AnimationSettings;
+  readonly onAnimation: (a: AnimationSettings) => void;
+  readonly onBack: () => void;
+}): React.JSX.Element {
+  const [room, setRoom] = useState<RoomInfo | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const load = async (): Promise<void> => {
+      const r = await fetchRoomInfo(props.code);
+      if (alive && r !== null) setRoom(r);
+    };
+    void load();
+    // 一秒一次：组倒计时、谁还没交、谁在等放行，都是老师盯着看的东西
+    const timer = setInterval(() => void load(), 1000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [props.code]);
+
+  return (
+    <div className="app">
+      <div className="hud">
+        <span className="brand">{T.net.host.title}</span>
+        <span className="seat-name">{props.code}</span>
+        <span className="spacer" style={{ flex: 1 }} />
+        <button onClick={props.onBack}>{T.common.back}</button>
+      </div>
+      <div className="main">
+        {room === null ? (
+          <div className="card">
+            <div className="empty-state">{T.net.host.loadingRoom}</div>
+          </div>
+        ) : (
+          <HostPanel
+            hostToken={props.hostToken}
+            room={room}
+            animation={props.animation}
+            onAnimation={props.onAnimation}
+          />
+        )}
+        <LlmPanel hostToken={props.hostToken} />
       </div>
     </div>
   );

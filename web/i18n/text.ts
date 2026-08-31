@@ -834,6 +834,10 @@ export const T = {
         hitLow: '低于 70% 说明模型或 prompt 有问题 —— 学生此刻面对的其实是规则机器人',
       },
 
+      loadingRoom: '正在读这个房间……',
+      enterConsole: '进入控台',
+      enterConsoleHint: '★ 放行学生、冻结、转托管、上帝模式都在里面。不用占席位',
+      waitingHere: (n: number) => `有 ${n} 个人在等放行`,
       sectionDanger: '危险操作',
       sectionDangerHint: '这一栏会改学生的账本，且学生看得见。不确定就别点',
       nobodyWaiting: '各队都交了，可以推进',

@@ -23,6 +23,7 @@ import type {
   HostCommand,
   JoinResponse,
   LoginResponse,
+  RoomInfo,
   RoomListEntry,
   SeatSummary,
   SubmitResponse,
@@ -198,6 +199,24 @@ export async function createRoom(hostToken: string, req: CreateRoomRequest): Pro
     body: JSON.stringify({ ...req, hostToken }),
   });
   return (await res.json()) as CreateRoomResponse;
+}
+
+/**
+ * 拿一个房间的公开状态。
+ *
+ * 讲师控台靠轮询它来工作 —— **不需要坐进一个席位**。
+ * `RoomInfo` 里没有任何令牌，也没有任何一队的金额（那些在 `ClientHead` 里，
+ * 而那是按席位遮蔽过、只经 SSE 发给本人的），所以这条路是公开的。
+ */
+export async function fetchRoomInfo(code: string): Promise<RoomInfo | null> {
+  try {
+    const res = await fetch(`/api/room?code=${encodeURIComponent(code)}`);
+    if (!res.ok) return null;
+    const body = (await res.json()) as { room: RoomInfo | null };
+    return body.room;
+  } catch {
+    return null;
+  }
 }
 
 export async function listRooms(hostToken: string): Promise<readonly RoomListEntry[]> {

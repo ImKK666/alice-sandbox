@@ -30,6 +30,8 @@ export type JoinProps = {
   readonly hostRequested: boolean;
   readonly onJoined: (seatId: string, seatToken: string) => void;
   readonly onHost: (token: string) => void;
+  /** 讲师点「进入控台」—— 不用占席位就能放行学生、冻结、转托管 */
+  readonly onConsole?: (code: string) => void;
   readonly onOffline: () => void;
 };
 
@@ -40,7 +42,11 @@ export function Join(props: JoinProps): React.JSX.Element {
       <div className="card" style={{ maxWidth: '620px', margin: '40px auto' }}>
         <h1>{T.app.title}</h1>
         {host ? (
-          <HostLogin onDone={props.onHost} onBack={() => setHost(false)} />
+          <HostLogin
+            onDone={props.onHost}
+            onBack={() => setHost(false)}
+            {...(props.onConsole === undefined ? {} : { onConsole: props.onConsole })}
+          />
         ) : (
           <StudentJoin {...props} onHostMode={() => setHost(true)} />
         )}
@@ -165,7 +171,11 @@ function StudentJoin(props: JoinProps & { readonly onHostMode: () => void }): Re
 // 讲师
 // ============================================================================
 
-function HostLogin(props: { readonly onDone: (token: string) => void; readonly onBack: () => void }): React.JSX.Element {
+function HostLogin(props: {
+  readonly onDone: (token: string) => void;
+  readonly onBack: () => void;
+  readonly onConsole?: (code: string) => void;
+}): React.JSX.Element {
   const [password, setPassword] = useState('');
   const [token, setToken] = useState('');
   const [failed, setFailed] = useState(false);
@@ -207,7 +217,14 @@ function HostLogin(props: { readonly onDone: (token: string) => void; readonly o
     );
   }
 
-  return <HostRooms token={token} rooms={rooms} onRefresh={async (t) => setRooms(await listRooms(t))} />;
+  return (
+    <HostRooms
+      token={token}
+      rooms={rooms}
+      onRefresh={async (t) => setRooms(await listRooms(t))}
+      {...(props.onConsole === undefined ? {} : { onConsole: props.onConsole })}
+    />
+  );
 }
 
 /**
@@ -227,6 +244,8 @@ export function HostRooms(props: {
   readonly token: string;
   readonly rooms: readonly RoomListEntry[];
   readonly onRefresh: (token: string) => Promise<void>;
+  /** 点「进入控台」。不给就不显示那个按钮（渲染冒烟用） */
+  readonly onConsole?: (code: string) => void;
 }): React.JSX.Element {
   const [teams, setTeams] = useState(6);
   const [seed, setSeed] = useState<string>(T.setup.defaultSeed);
@@ -310,12 +329,20 @@ export function HostRooms(props: {
               {T.net.roomCode} <b style={{ letterSpacing: '4px' }}>{made}</b>
             </h2>
             <p className="hint">{T.net.projectorHint}</p>
-            <a href={`/projector?code=${made}`} target="_blank" rel="noreferrer">
-              {T.net.projectorTitle}
-            </a>
+            <div className="row">
+              <button className="primary" onClick={() => props.onConsole?.(made)}>
+                {T.net.host.enterConsole}
+              </button>
+              <a href={`/projector?code=${made}`} target="_blank" rel="noreferrer">
+                {T.net.projectorTitle}
+              </a>
+            </div>
           </div>
         )}
 
+        {/* ★ 每节课的第一步就是放行学生，而它在控台里。
+            原来这一屏没有任何通往控台的路 —— 老师只能先占一个学生席位。 */}
+        {props.rooms.length > 0 && <p className="hint">{T.net.host.enterConsoleHint}</p>}
         {props.rooms.length > 0 && (
           <table>
             <thead>
@@ -324,6 +351,7 @@ export function HostRooms(props: {
                 <th>{T.hud.year}</th>
                 <th>{T.net.seatOnline}</th>
                 <th>{T.net.archive}</th>
+                <th />
               </tr>
             </thead>
             <tbody>
@@ -337,6 +365,13 @@ export function HostRooms(props: {
                     {r.online} / {r.seats}
                   </td>
                   <td>{r.canArchive ? T.common.yes : T.common.no}</td>
+                  <td>
+                    {props.onConsole !== undefined && (
+                      <button className="primary small" onClick={() => props.onConsole?.(r.code)}>
+                        {T.net.host.enterConsole}
+                      </button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
