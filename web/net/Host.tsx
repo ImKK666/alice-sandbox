@@ -97,124 +97,114 @@ function Countdown({ ms }: { readonly ms: number | null }): React.JSX.Element | 
   return <span className={sec <= 10 ? 'countdown urgent' : 'countdown'}>{sec}</span>;
 }
 
-export function HostPanel({ hostToken, room, animation, onAnimation }: HostPanelProps): React.JSX.Element {
-  const [target, setTarget] = useState(room.seats[0]?.seatId ?? '');
-  const [amountFen, setAmountFen] = useState(0);
-  const [note, setNote] = useState('');
+type HostTab = 'now' | 'ai' | 'config' | 'danger';
+
+type Cmd = (c: HostCommand) => void;
+
+// ============================================================================
+// 四块内容，各自导出
+// ============================================================================
+//
+// 拆开不是为了「组件化」，是为了**它们仍然被渲染冒烟盖到**：
+// 收进页签之后，一次 `renderToString(<HostPanel>)` 只渲得出当前那一个，
+// 另外三块就再也没有任何测试碰过了。拆成四个，`render-smoke.mjs` 一个一个渲。
+
+/** 待放行。**不进页签** —— 学生此刻正卡在「等讲师放行」那一页上 */
+export function HostPending(props: {
+  readonly room: RoomInfo;
+  readonly cmd: Cmd;
+}): React.JSX.Element | null {
+  const { room, cmd } = props;
+  if (room.pendingJoins.length === 0) return null;
+  return (
+    <div className="card host-pending">
+      <h3>
+        {T.net.host.pending} · {room.pendingJoins.length}
+      </h3>
+      <p className="hint">{T.net.host.pendingHint}</p>
+      <table>
+        <thead>
+          <tr>
+            <th>{T.net.myName}</th>
+            <th>{T.net.seat}</th>
+            <th>{T.net.host.waited}</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {room.pendingJoins.map((p) => (
+            <PendingRow key={p.waitId} pending={p} room={room} cmd={cmd} />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** 各队状态：谁在线、谁交了、一键转托管 */
+export function HostSeats(props: { readonly room: RoomInfo; readonly cmd: Cmd }): React.JSX.Element {
+  const { room, cmd } = props;
+  return (
+    <div className="card">
+      <h3>{T.net.host.sectionSeats}</h3>
+      {room.seats.length === 0 ? (
+        <div className="empty-state">{T.net.host.seatsEmpty}</div>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>{T.common.seat}</th>
+              <th>{T.net.seatOnline}</th>
+              <th>{T.net.seatReady}</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {room.seats.map((s) => (
+              <tr key={s.seatId}>
+                <td>{s.name}</td>
+                <td>{s.controller === 'bot' ? T.net.seatBot : s.online ? T.net.seatOnline : T.net.seatOffline}</td>
+                <td>{s.ready ? T.net.seatReady : ''}</td>
+                <td>
+                  <button
+                    className="small"
+                    onClick={() =>
+                      cmd({
+                        kind: 'assignSeat',
+                        seatId: s.seatId,
+                        controller: s.controller === 'bot' ? 'human' : 'bot',
+                      })
+                    }
+                  >
+                    {s.controller === 'bot' ? T.net.host.toHuman : T.net.host.toBot}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+/** 课堂用品：房间码、投影、存档、导出、诊断包 */
+export function HostTools(props: { readonly hostToken: string; readonly room: RoomInfo }): React.JSX.Element {
+  const { hostToken, room } = props;
   const [archived, setArchived] = useState<boolean | null>(null);
   const [copied, setCopied] = useState(false);
-  // 房间码由这个闭包兜住 —— 每个调用点都记得传，早晚有一个忘了，
-  // 而忘了的后果是那一下落在隔壁班身上（见 client.ts 的 hostCommand）
-  const cmd = (c: HostCommand): void => void hostCommand(hostToken, room.code, c);
-
-  // 「还在等谁」。托管席位不算 —— RuleBot 是现推现填的，永远不会让全班等
-  const waiting = room.seats.filter((s) => s.controller !== 'bot' && !s.ready && !s.bankrupt).map((s) => s.name);
-  const playing = room.roomPhase === 'playing' || room.roomPhase === 'draft';
-
   return (
-    <div className="stack">
-      {/* ═══════════════════════════════════ 现在（每分钟要看的都在这一条上） */}
-      <div className={room.frozen ? 'host-bar frozen' : 'host-bar'}>
-        {room.frozen ? (
-          <button className="primary big" onClick={() => cmd({ kind: 'thaw' })}>
-            {T.net.host.thaw}
+    <div className="card">
+      <h3>{T.net.host.sectionTools}</h3>
+      <div className="stack">
+        <div className="row">
+          <button className="small" onClick={() => void copyText(room.code).then(setCopied)}>
+            {copied ? T.net.host.copied : T.net.host.copyCode}
           </button>
-        ) : (
-          <button className="danger big" onClick={() => cmd({ kind: 'freeze' })}>
-            {T.net.host.freeze}
-          </button>
-        )}
-        {playing ? (
-          <>
-            <span className="who">
-              {waiting.length === 0 ? T.net.host.nobodyWaiting : T.net.host.waitingCount(waiting.length, waiting)}
-            </span>
-            <Countdown ms={room.groupRemainingMs} />
-            <button onClick={() => cmd({ kind: 'forceGroup' })}>{T.net.host.forceGroup}</button>
-          </>
-        ) : (
-          <>
-            <span className="who">{T.net.host.notPlaying}</span>
-            <button className="primary" onClick={() => cmd({ kind: 'start' })}>
-              {T.net.host.start}
-            </button>
-          </>
-        )}
-      </div>
-
-      {/* ------------------------------------------------------ 待放行
-          M6 这里只显示一个数字，而放行需要 waitId + seatId —— 也就是说
-          默认配置（审批入队是开着的）下，学生按了「进入」就永远停在等待页。
-          M8 期间发现并补上：名单下发到控台，一行一个人，两个按钮。 */}
-      {room.pendingJoins.length > 0 && (
-        <div className="card">
-          <h3>
-            {T.net.host.pending} · {room.pendingJoins.length}
-          </h3>
-          <p className="hint">{T.net.host.pendingHint}</p>
-          <table>
-            <thead>
-              <tr>
-                <th>{T.net.myName}</th>
-                <th>{T.net.seat}</th>
-                <th>{T.net.host.waited}</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {room.pendingJoins.map((p) => (
-                <PendingRow key={p.waitId} pending={p} room={room} cmd={cmd} />
-              ))}
-            </tbody>
-          </table>
+          <a href={`/projector?code=${room.code}`} target="_blank" rel="noreferrer">
+            {T.net.projectorTitle}
+          </a>
         </div>
-      )}
-
-      {/* -------------------------------------------------------- 席位 */}
-      <div className="card">
-        <h3>{T.net.host.sectionSeats}</h3>
-        {room.seats.length === 0 ? (
-          <div className="empty-state">{T.net.host.seatsEmpty}</div>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>{T.common.seat}</th>
-                <th>{T.net.seatOnline}</th>
-                <th>{T.net.seatReady}</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {room.seats.map((s) => (
-                <tr key={s.seatId}>
-                  <td>{s.name}</td>
-                  <td>{s.controller === 'bot' ? T.net.seatBot : s.online ? T.net.seatOnline : T.net.seatOffline}</td>
-                  <td>{s.ready ? T.net.seatReady : ''}</td>
-                  <td>
-                    <button
-                      className="small"
-                      onClick={() =>
-                        cmd({
-                          kind: 'assignSeat',
-                          seatId: s.seatId,
-                          controller: s.controller === 'bot' ? 'human' : 'bot',
-                        })
-                      }
-                    >
-                      {s.controller === 'bot' ? T.net.host.toHuman : T.net.host.toBot}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      {/* ---------------------------------------------------- 课堂用品 */}
-      <div className="card">
-        <h3>{T.net.host.sectionTools}</h3>
         <div className="row">
           {/* 存档下课。**只有年末结账后才行** —— 停在季度中途，下节课谁都接不回去（07 §R4） */}
           <button
@@ -225,14 +215,7 @@ export function HostPanel({ hostToken, room, animation, onAnimation }: HostPanel
             {T.net.archive}
           </button>
           <a href={standingsUrl(hostToken, room.code)}>{T.net.host.exportCsv}</a>
-          <a href={`/projector?code=${room.code}`} target="_blank" rel="noreferrer">
-            {T.net.projectorTitle}
-          </a>
           <a href={diagnosticsUrl(hostToken, room.code)}>{T.net.diagnostics}</a>
-          <span className="spacer" style={{ flex: 1 }} />
-          <button className="small" onClick={() => void copyText(room.code).then(setCopied)}>
-            {copied ? T.net.host.copied : T.net.host.copyCode}
-          </button>
         </div>
         <p className="hint">
           {archived === true ? T.net.archived : archived === false ? T.net.archiveNotReady : T.net.archiveHint}
@@ -240,115 +223,226 @@ export function HostPanel({ hostToken, room, animation, onAnimation }: HostPanel
         <p className="hint">{T.net.diagnosticsHint}</p>
         <p className="hint">{T.net.host.tokenHint}</p>
       </div>
+    </div>
+  );
+}
 
-      {/* ------------------------------------------------------ 局配置 */}
-      <div className="card">
-        <h3>{T.net.host.sectionConfig}</h3>
-        <div className="stack">
-          <div className="row">
-            <label>
-              {T.setup.disclosure}
-              <select onChange={(e) => cmd({ kind: 'setDisclosure', disclosure: e.target.value as 'full' })}>
-                {(['ownOnly', 'ranksOnly', 'full'] as const).map((d) => (
-                  <option key={d} value={d}>
-                    {DISCLOSURE_NAMES[d]}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <div className="row">
-            <label>
-              {T.setup.reportMode}
-              <select onChange={(e) => cmd({ kind: 'setReportMode', reportMode: e.target.value as 'auto' })}>
-                {(['auto', 'keyFields', 'manual'] as const).map((m) => (
-                  <option key={m} value={m}>
-                    {REPORT_MODE_NAMES[m]}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <div className="row">
-            {/* D15：默认关。别的老师要分角色上课，开这一个开关即可 —— 表本来就建好了 */}
-            <label>
-              <input type="checkbox" onChange={(e) => cmd({ kind: 'setRoleAcl', enabled: e.target.checked })} />
-              {T.net.host.roleAcl}
-            </label>
-          </div>
-          <div className="row">
-            <label>
-              <input
-                type="checkbox"
-                checked={animation.enabled}
-                onChange={(e) => onAnimation({ ...animation, enabled: e.target.checked })}
-              />
-              {T.board.animationOn}
-            </label>
-            <label>
-              {T.board.speed}
-              <select
-                value={animation.speed}
-                onChange={(e) => onAnimation({ ...animation, speed: Number(e.target.value) })}
-              >
-                {[1, 2, 4].map((s) => (
-                  <option key={s} value={s}>
-                    {s}×
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-        </div>
-      </div>
-
-      {/* ---------------------------------------------------- 上帝模式
-          控台上唯一会改学生账本的控件，所以放最后、用红框圈起来。
-          C.6：课堂权威靠透明维持 —— 学生端看得见这一笔，老师自己更要看清楚 */}
-      {/* AI 设置。单独一块 —— 使用者要求「单独设置 LLM」 */}
-      <LlmPanel hostToken={hostToken} />
-      <div className="card danger-zone">
-        <h3>{T.net.host.sectionDanger}</h3>
-        <p className="hint">{T.net.host.sectionDangerHint}</p>
-        <h4>{T.instructor.adjust}</h4>
-        <p className="hint">{T.instructor.adjustHint}</p>
+/** 开课前配一次：公开度、报表档位、分角色、动画 */
+export function HostConfig(props: {
+  readonly cmd: Cmd;
+  readonly animation: AnimationSettings;
+  readonly onAnimation: (a: AnimationSettings) => void;
+}): React.JSX.Element {
+  const { cmd, animation, onAnimation } = props;
+  return (
+    <div className="card">
+      <h3>{T.net.host.sectionConfig}</h3>
+      <div className="stack">
         <div className="row">
-          <select value={target} onChange={(e) => setTarget(e.target.value)}>
-            {room.seats.map((s) => (
-              <option key={s.seatId} value={s.seatId}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-          <MoneyInput valueFen={amountFen} onChange={(v) => setAmountFen(v ?? 0)} />
-          <input
-            value={note}
-            placeholder={T.instructor.adjustReason}
-            onChange={(e) => setNote(e.target.value)}
-            style={{ flex: 1 }}
-          />
-          <button
-            className="danger"
-            disabled={note === '' || amountFen === 0}
-            onClick={() => {
-              // C.6 第 1 条：**二次确认，且确认框里写明「这会改变 X 队的 Y，从 A 变成 B」**
-              const name = room.seats.find((s) => s.seatId === target)?.name ?? target;
-              const w = Math.round(amountFen / 100);
-              if (!confirm(T.net.confirmAdjust(name, formatW(0), formatW(amountFen, { sign: true })))) return;
-              cmd({ kind: 'adjust', seatId: target, amountW: w, note });
-              setNote('');
-              setAmountFen(0);
-            }}
-          >
-            {T.instructor.adjustSubmit}
-          </button>
+          <label>
+            {T.setup.disclosure}
+            <select onChange={(e) => cmd({ kind: 'setDisclosure', disclosure: e.target.value as 'full' })}>
+              {(['ownOnly', 'ranksOnly', 'full'] as const).map((d) => (
+                <option key={d} value={d}>
+                  {DISCLOSURE_NAMES[d]}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
         <div className="row">
-          <button className="small danger" onClick={() => cmd({ kind: 'closeRoom' })}>
-            {T.net.closeRoom}
-          </button>
+          <label>
+            {T.setup.reportMode}
+            <select onChange={(e) => cmd({ kind: 'setReportMode', reportMode: e.target.value as 'auto' })}>
+              {(['auto', 'keyFields', 'manual'] as const).map((m) => (
+                <option key={m} value={m}>
+                  {REPORT_MODE_NAMES[m]}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="row">
+          {/* D15：默认关。别的老师要分角色上课，开这一个开关即可 —— 表本来就建好了 */}
+          <label>
+            <input type="checkbox" onChange={(e) => cmd({ kind: 'setRoleAcl', enabled: e.target.checked })} />
+            {T.net.host.roleAcl}
+          </label>
+        </div>
+        <div className="row">
+          <label>
+            <input
+              type="checkbox"
+              checked={animation.enabled}
+              onChange={(e) => onAnimation({ ...animation, enabled: e.target.checked })}
+            />
+            {T.board.animationOn}
+          </label>
+          <label>
+            {T.board.speed}
+            <select value={animation.speed} onChange={(e) => onAnimation({ ...animation, speed: Number(e.target.value) })}>
+              {[1, 2, 4].map((sp) => (
+                <option key={sp} value={sp}>
+                  {sp}×
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * 危险操作：上帝模式 + 关闭房间。
+ *
+ * 控台上唯一会改学生账本的东西，所以单独一个页签、红框圈起来。
+ * C.6：课堂权威靠透明维持 —— 学生端看得见这一笔，老师自己更要看清楚。
+ */
+export function HostDanger(props: { readonly room: RoomInfo; readonly cmd: Cmd }): React.JSX.Element {
+  const { room, cmd } = props;
+  const [target, setTarget] = useState(room.seats[0]?.seatId ?? '');
+  const [amountFen, setAmountFen] = useState(0);
+  const [note, setNote] = useState('');
+  return (
+    <div className="card danger-zone">
+      <h3>{T.net.host.sectionDanger}</h3>
+      <p className="hint">{T.net.host.sectionDangerHint}</p>
+      <h4>{T.instructor.adjust}</h4>
+      <p className="hint">{T.instructor.adjustHint}</p>
+      <div className="row">
+        <select value={target} onChange={(e) => setTarget(e.target.value)}>
+          {room.seats.map((s) => (
+            <option key={s.seatId} value={s.seatId}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+        <MoneyInput valueFen={amountFen} onChange={(v) => setAmountFen(v ?? 0)} />
+        <input
+          value={note}
+          placeholder={T.instructor.adjustReason}
+          onChange={(e) => setNote(e.target.value)}
+          style={{ flex: 1 }}
+        />
+        <button
+          className="danger"
+          disabled={note === '' || amountFen === 0}
+          onClick={() => {
+            // C.6 第 1 条：**二次确认，且确认框里写明「这会改变 X 队的 Y，从 A 变成 B」**
+            const name = room.seats.find((s) => s.seatId === target)?.name ?? target;
+            const w = Math.round(amountFen / 100);
+            if (!confirm(T.net.confirmAdjust(name, formatW(0), formatW(amountFen, { sign: true })))) return;
+            cmd({ kind: 'adjust', seatId: target, amountW: w, note });
+            setNote('');
+            setAmountFen(0);
+          }}
+        >
+          {T.instructor.adjustSubmit}
+        </button>
+      </div>
+      <div className="row">
+        <button className="small danger" onClick={() => cmd({ kind: 'closeRoom' })}>
+          {T.net.closeRoom}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+
+/**
+ * 讲师控台。
+ *
+ * ---------------------------------------------------------------------------
+ * 排版按**使用频率**分，不按功能分类分
+ *
+ * 这些控件的使用频率差两个数量级，摊成一列等长的卡片，等于让老师每次都在
+ * 一堆按钮里找那一个 —— 而他要找的时候，往往是全班正在等他：
+ *
+ *   每分钟可能按一次   冻结 / 推进本组 / 还在等谁      → **顶上那一条，永远在同一位置**
+ *   每节课几次         放行、转托管、存档、导出        → 「现在」页签，两栏摊开
+ *   开课前配一次       公开度、报表档位、分角色、动画  → 「开课前」页签
+ *   配一次就不管       AI（大模型）                    → 单独一个页签
+ *   整节课可能零次     上帝模式 —— **用错了会改学生的账本** → 「危险」页签，红框
+ *
+ * 页签而不是继续往下堆：一屏放不下的东西老师是**滚不到**的 ——
+ * 全班等着的时候，没人会往下翻两千像素去找「推进本组」。
+ *
+ * ⚠️ **待放行不进页签。** 它是每节课的第一件事，而且学生正卡在等待页上；
+ *    藏进任何一个页签里都等于没有。所以它在顶条正下方，有人等时才出现。
+ */
+export function HostPanel({ hostToken, room, animation, onAnimation }: HostPanelProps): React.JSX.Element {
+  const [tab, setTab] = useState<HostTab>('now');
+  // 房间码由这个闭包兜住 —— 每个调用点都记得传，早晚有一个忘了，
+  // 而忘了的后果是那一下落在隔壁班身上（见 client.ts 的 hostCommand）
+  const cmd: Cmd = (c) => void hostCommand(hostToken, room.code, c);
+
+  // 「还在等谁」。托管席位不算 —— RuleBot 是现推现填的，永远不会让全班等
+  const waiting = room.seats.filter((s) => s.controller !== 'bot' && !s.ready && !s.bankrupt).map((s) => s.name);
+  const playing = room.roomPhase === 'playing' || room.roomPhase === 'draft';
+  const L = T.net.host;
+  const TABS: readonly (readonly [HostTab, string])[] = [
+    ['now', L.tabNow],
+    ['ai', L.tabAi],
+    ['config', L.tabConfig],
+    ['danger', L.tabDanger],
+  ];
+
+  return (
+    <div className="stack host-console">
+      {/* ═══════════════════════════════════ 现在（每分钟要看的都在这一条上） */}
+      <div className={room.frozen ? 'host-bar frozen' : 'host-bar'}>
+        {room.frozen ? (
+          <button className="primary big" onClick={() => cmd({ kind: 'thaw' })}>
+            {L.thaw}
+          </button>
+        ) : (
+          <button className="danger big" onClick={() => cmd({ kind: 'freeze' })}>
+            {L.freeze}
+          </button>
+        )}
+        {playing ? (
+          <>
+            <span className="who">{waiting.length === 0 ? L.nobodyWaiting : L.waitingCount(waiting.length, waiting)}</span>
+            <Countdown ms={room.groupRemainingMs} />
+            <button onClick={() => cmd({ kind: 'forceGroup' })}>{L.forceGroup}</button>
+          </>
+        ) : (
+          <>
+            <span className="who">{L.notPlaying}</span>
+            <button className="primary" onClick={() => cmd({ kind: 'start' })}>
+              {L.start}
+            </button>
+          </>
+        )}
+      </div>
+
+      <HostPending room={room} cmd={cmd} />
+
+      <div className="tabs host-tabs">
+        {TABS.map(([id, label]) => (
+          // ⚠️ 激活态靠 `aria-selected`，不是 class —— 样式表里那条选择器是
+          //    `.tabs button[aria-selected="true"]`。写成 class 的话页签**看不出选中了哪个**，
+          //    而且屏幕阅读器也读不出来。全项目三处页签都用这一种写法
+          <button key={id} aria-selected={tab === id} onClick={() => setTab(id)}>
+            {label}
+            {id === 'danger' ? ' ⚠' : ''}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'now' && (
+        <div className="host-cols">
+          <HostSeats room={room} cmd={cmd} />
+          <HostTools hostToken={hostToken} room={room} />
+        </div>
+      )}
+      {tab === 'ai' && <LlmPanel hostToken={hostToken} />}
+      {tab === 'config' && <HostConfig cmd={cmd} animation={animation} onAnimation={onAnimation} />}
+      {tab === 'danger' && <HostDanger room={room} cmd={cmd} />}
     </div>
   );
 }
@@ -419,7 +513,6 @@ export function HostConsole(props: {
             onAnimation={props.onAnimation}
           />
         )}
-        <LlmPanel hostToken={props.hostToken} />
       </div>
     </div>
   );

@@ -834,6 +834,11 @@ export const T = {
         hitLow: '低于 70% 说明模型或 prompt 有问题 —— 学生此刻面对的其实是规则机器人',
       },
 
+      // 页签：按**使用频率**排，不按功能分类排
+      tabNow: '现在',
+      tabAi: 'AI（大模型）',
+      tabConfig: '开课前',
+      tabDanger: '危险操作',
       loadingRoom: '正在读这个房间……',
       enterConsole: '进入控台',
       enterConsoleHint: '★ 放行学生、冻结、转托管、上帝模式都在里面。不用占席位',

@@ -739,6 +739,26 @@ tr.cell-wrong-row > td { background: var(--bad-soft); }
    老师每三十秒看一眼的东西必须在同一个地方、同一个高度 ——
    原来冻结按钮和存档、诊断、投影链接挤在一张卡里，权重完全一样，
    而它们的使用频率差了两个数量级。 */
+/* ---------------------------------------------------------------- 讲师控台
+ *
+ * 版式按**使用频率**分层，理由写在 `net/Host.tsx` 的组件注释里：
+ * 全班等着老师的时候，他滚不动两千像素去找「推进本组」。
+ */
+
+/* 页签：与主页签同一套外形，但小一号 —— 它是二级的 */
+.host-tabs button { font-size: 13px; padding: 5px 12px; }
+
+/* 「现在」那一屏两栏摊开：左边各队状态（要看），右边课堂用品（要点） */
+.host-cols { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; align-items: start; }
+
+/* ★ 待放行：**不进页签**，而且要一眼看见。
+   学生此刻正卡在「等讲师放行」那一页上，这一块晚一秒被看见就是一秒的干等 */
+.host-pending {
+  border-left: 4px solid var(--accent);
+  background: var(--accent-soft);
+}
+.host-pending h3 { color: var(--accent-deep); }
+
 .host-bar {
   display: flex;
   align-items: center;

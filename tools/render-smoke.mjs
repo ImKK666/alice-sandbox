@@ -276,6 +276,24 @@ try {
   // 讲师登录之后的第一屏。★ AI 设置就在这里 —— 老师不必先占一个席位才配得了 key
   const { HostRooms } = await server.ssrLoadModule('/net/Join.tsx');
 
+  // 四块内容各渲一遍 —— 收进页签之后，一次 HostPanel 只渲得出当前那一个，
+  // 另外三块（课堂用品 / 开课前 / 危险操作）就再也没有测试碰过了
+  const { HostPending, HostSeats, HostTools, HostConfig, HostDanger } = await server.ssrLoadModule('/net/Host.tsx');
+  const noCmd = () => undefined;
+  const waitingRoom = {
+    ...roomInfo,
+    pendingJoins: [
+      { waitId: 'W1', name: '三班李伟组', seatId: null, waitedMs: 12_000, approved: false },
+      { waitId: 'W2', name: '二班王小明队', seatId: 'S2', waitedMs: 3_000, approved: true },
+    ],
+  };
+  ok('HostPending · 两个人在等放行（每节课第一件事）', renderToString(h(HostPending, { room: waitingRoom, cmd: noCmd })));
+  ok('HostPending · 没人在等时不渲任何东西', renderToString(h(HostPending, { room: roomInfo, cmd: noCmd })) || '(空)');
+  ok('HostSeats · 各队状态', renderToString(h(HostSeats, { room: roomInfo, cmd: noCmd })));
+  ok('HostTools · 课堂用品', renderToString(h(HostTools, { hostToken: 'tok', room: roomInfo })));
+  ok('HostConfig · 开课前配一次', renderToString(h(HostConfig, { cmd: noCmd, animation: DEFAULT_ANIMATION, onAnimation: noop })));
+  ok('HostDanger · 上帝模式（红框）', renderToString(h(HostDanger, { room: roomInfo, cmd: noCmd })));
+
   // ★ 不用坐下的讲师控台。真机上撞出来的：老师停在建房那一屏，
   //   学生停在「等讲师放行」，而屏幕上根本没有任何地方能同意
   const { HostConsole } = await server.ssrLoadModule('/net/Host.tsx');
@@ -331,6 +349,19 @@ try {
       }),
     ),
   );
+
+  // ★ 页签的激活态靠 `aria-selected`，不是 class —— 样式表里那条选择器是
+  //   `.tabs button[aria-selected="true"]`。写成 class 的话页签看不出选中了哪个，
+  //   而这只有把页面真渲出来（或者真看一眼）才发现得了
+  const hostHtml = renderToString(
+    h(HostPanel, { hostToken: 'tok', room: roomInfo, animation: DEFAULT_ANIMATION, onAnimation: noop }),
+  );
+  if (!/class="tabs host-tabs"[\s\S]{0,400}?aria-selected="true"/.test(hostHtml)) {
+    console.error('  ✗ 讲师控台的页签没有激活态 —— 老师看不出自己在哪一页（样式表认的是 aria-selected）');
+    failed++;
+  } else {
+    console.log('  ✓ 讲师控台页签有激活态（回归：写成 class 的话样式表匹配不上）');
+  }
 
   // 冻结遮罩：M5 验收第 5 条要它在一秒内出现在 30 块屏幕上，那它先得渲得出来
   ok(
