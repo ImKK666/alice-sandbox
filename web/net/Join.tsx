@@ -21,6 +21,7 @@ import { Rich } from '../components/Rich.tsx';
 import { T } from '../i18n/text.ts';
 import type { JoinErrorCode, RoomListEntry, SeatSummary } from '../../server/protocol.ts';
 import { createRoom, hostLogin, joinRoom, listRooms } from './client.ts';
+import { LlmPanel } from './LlmPanel.tsx';
 
 export type JoinProps = {
   /** 服务端已知的席位表（进场前也能读，`GET /api/room`）；空数组就只让填名字 */
@@ -209,8 +210,20 @@ function HostLogin(props: { readonly onDone: (token: string) => void; readonly o
   return <HostRooms token={token} rooms={rooms} onRefresh={async (t) => setRooms(await listRooms(t))} />;
 }
 
-/** 建房 / 复活 / 列表。这是Alice 老师每节课的第一屏 */
-function HostRooms(props: {
+/**
+ * 建房 / 复活 / 列表。这是Alice 老师每节课的第一屏。
+ *
+ * ⚠️ **AI 设置也在这一屏**，不是只在房间里的讲师页。
+ *
+ * 使用者的原话是「老师后台设置好 key 之后就不用其他设置了」——
+ * 而这是他登录之后看到的第一个东西，也是唯一一个不需要先占一个席位就到得了的地方。
+ * 原来 `<LlmPanel>` 只挂在 `Host.tsx`（房间里的讲师标签页）上，
+ * 于是「配一次 key」这件事要求老师先坐进一个学生席位 —— 那说不通。
+ *
+ * 而且 LLM 的设置本来就是**整台服务器一份**（一个 key、一份预算、一份统计），
+ * 与「哪个房间」无关。挂在房间里反倒是把它放小了。
+ */
+export function HostRooms(props: {
   readonly token: string;
   readonly rooms: readonly RoomListEntry[];
   readonly onRefresh: (token: string) => Promise<void>;
@@ -330,6 +343,9 @@ function HostRooms(props: {
           </table>
         )}
       </div>
+
+      {/* AI 设置：整台服务器一份，配一次就不用再管 */}
+      <LlmPanel hostToken={props.token} />
     </>
   );
 }

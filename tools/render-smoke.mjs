@@ -273,6 +273,19 @@ try {
 
   // LLM 设置面板（M7）。它首屏是「还在拉设置」那一屏 —— SSR 里 fetch 跑不了，
   // 所以渲出来的正是讲师打开控台第一眼看到的东西，那一屏也得渲得对
+  // 讲师登录之后的第一屏。★ AI 设置就在这里 —— 老师不必先占一个席位才配得了 key
+  const { HostRooms } = await server.ssrLoadModule('/net/Join.tsx');
+  ok(
+    'HostRooms · 讲师登录后的第一屏（建房 + AI 设置）',
+    renderToString(
+      h(HostRooms, {
+        token: 'tok',
+        rooms: [{ code: 'ABC123', year: 2, quarter: 3, seats: 6, online: 4, frozen: false, canArchive: false, progress: 120 }],
+        onRefresh: async () => undefined,
+      }),
+    ),
+  );
+
   const { LlmPanel, Decisions } = await server.ssrLoadModule('/net/LlmPanel.tsx');
   ok('LlmPanel · 讲师控台的 AI 设置', renderToString(h(LlmPanel, { hostToken: 'tok' })));
 
