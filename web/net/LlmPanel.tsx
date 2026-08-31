@@ -1,0 +1,311 @@
+// web/net/LlmPanel.tsx —— 讲师控台里**唯一一处** LLM 设置
+//
+// 使用者的原话：**「老师后台设置好 key 之后就不用其他设置了，设置都在老师控制台，
+// 单独设置 LLM，包括 LLM 接入哪些环节。」**
+//
+// 所以这一屏的排版顺序 = 他实际的操作顺序，不是字段的逻辑分类：
+//
+//   ① 填三样：网关地址 · API Key · 模型
+//   ② 点自检 —— **模型是自检之后从下拉里选的**，不是让他去猜模型名
+//   ③ 四个环节开关（默认全开）
+//   ④ 其余设置折叠起来，有默认值，一般不用动
+//   ⑤ 这一局用得怎么样：命中率 / 兜底率 / 已用调用
+//
+// ---------------------------------------------------------------------------
+// ⚠️ key 是单向的
+//
+// 服务端从来不回传 apiKey，界面上也就没有「读出来改一个字符」这条路。
+// 输入框永远是空的，留空 = 不改动；已经存过的显示末四位，供他确认存的是哪一把。
+// 这不是麻烦，是**让「密钥泄漏」在这条链路上没有发生的余地** ——
+// 与 M5 用 import 规则守「无失步」是同一招。
+
+import { useEffect, useState } from 'react';
+
+import { T } from '../i18n/text.ts';
+import type {
+  LlmCheckResult,
+  LlmFeature,
+  LlmSettingsView,
+  LlmStats,
+} from '../../server/protocol.ts';
+import { llmCheck, llmState, llmUpdate } from './client.ts';
+
+export type LlmPanelProps = {
+  readonly hostToken: string;
+};
+
+const FEATURES: readonly LlmFeature[] = ['seat', 'review', 'advisor', 'debrief'];
+
+function featureText(f: LlmFeature): { readonly name: string; readonly hint: string } {
+  const L = T.net.host.llm;
+  if (f === 'seat') return { name: L.featureSeat, hint: L.featureSeatHint };
+  if (f === 'review') return { name: L.featureReview, hint: L.featureReviewHint };
+  if (f === 'advisor') return { name: L.featureAdvisor, hint: L.featureAdvisorHint };
+  return { name: L.featureDebrief, hint: L.featureDebriefHint };
+}
+
+/** 命中率那几个数。**AI 变笨是隐形的** —— 不摆出来没人会发现（M7 验收第 4 条） */
+function Stats({ stats }: { readonly stats: LlmStats }): React.JSX.Element {
+  const L = T.net.host.llm;
+  if (stats.calls === 0) return <p className="hint">{L.statNone}</p>;
+  return (
+    <table className="compact">
+      <tbody>
+        <tr>
+          <td>{L.statCalls}</td>
+          <td className="money">{stats.calls}</td>
+        </tr>
+        <tr>
+          <td>{L.statOk}</td>
+          <td className="money">{stats.ok}</td>
+        </tr>
+        <tr>
+          <td>{L.statRepaired}</td>
+          <td className="money">{stats.repaired}</td>
+        </tr>
+        <tr className={stats.fallback > stats.ok ? 'cell-wrong-row' : undefined}>
+          <td>{L.statFallback}</td>
+          <td className="money">{stats.fallback}</td>
+        </tr>
+        {stats.lastOutcome !== '' && (
+          <tr>
+            <td>{L.statLast}</td>
+            <td>
+              {stats.lastOutcome} · {stats.lastLatencyMs}ms {stats.lastDetail}
+            </td>
+          </tr>
+        )}
+      </tbody>
+    </table>
+  );
+}
+
+export function LlmPanel({ hostToken }: LlmPanelProps): React.JSX.Element {
+  const L = T.net.host.llm;
+  const [view, setView] = useState<LlmSettingsView | null>(null);
+  const [stats, setStats] = useState<LlmStats | null>(null);
+  const [key, setKey] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [check, setCheck] = useState<LlmCheckResult | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
+
+  useEffect(() => {
+    void (async () => {
+      const s = await llmState(hostToken);
+      if (s === null) return;
+      setView(s.settings);
+      setStats(s.stats);
+    })();
+  }, [hostToken]);
+
+  if (view === null) return <div className="card">{T.net.host.llm.section}</div>;
+
+  const apply = async (patch: Parameters<typeof llmUpdate>[1]): Promise<void> => {
+    const s = await llmUpdate(hostToken, patch);
+    if (s === null) return;
+    setView(s.settings);
+    setStats(s.stats);
+    setSaved(true);
+  };
+
+  const runCheck = async (): Promise<void> => {
+    setChecking(true);
+    setCheck(null);
+    // key 还没保存就先存 —— 否则他填了 key 直接点自检会得到「没配 key」，很费解
+    if (key !== '') await apply({ apiKey: key });
+    const res = await llmCheck(hostToken);
+    setChecking(false);
+    if (res === null) return;
+    setCheck(res);
+    setView(res.settings);
+    setStats(res.stats);
+    setKey('');
+  };
+
+  const usable = (check?.models ?? []).filter((m) => m.usable);
+
+  return (
+    <div className="card llm-panel">
+      <h3>
+        {L.section}{' '}
+        <span className={view.ready ? 'badge good' : 'badge'}>{view.ready ? L.saved : L.notConfigured}</span>
+      </h3>
+      <p className="hint">{L.sectionHint}</p>
+
+      {/* ① 三样要填的 */}
+      <div className="stack">
+        <div className="row">
+          <label>
+            {L.baseUrl}
+            <input
+              style={{ width: '320px' }}
+              value={view.baseUrl}
+              onChange={(e) => setView({ ...view, baseUrl: e.target.value })}
+              onBlur={() => void apply({ baseUrl: view.baseUrl })}
+            />
+          </label>
+          <span className="hint">{L.baseUrlHint}</span>
+        </div>
+
+        <div className="row">
+          <label>
+            {L.apiKey}
+            {/* ★ 永远是空的。服务端不回传，这里也就没什么可回填 */}
+            <input type="password" style={{ width: '320px' }} value={key} onChange={(e) => setKey(e.target.value)} />
+          </label>
+          <span className="hint">{view.hasKey ? L.apiKeyKept(view.keyTail) : L.apiKeyNone}</span>
+          <button className="small" disabled={key === ''} onClick={() => void apply({ apiKey: key }).then(() => setKey(''))}>
+            {L.save}
+          </button>
+        </div>
+        <p className="hint">{L.apiKeyHint}</p>
+
+        {/* ② 自检 —— 模型从这里选出来 */}
+        <div className="row">
+          <button className="primary" disabled={checking} onClick={() => void runCheck()}>
+            {checking ? L.checking : L.check}
+          </button>
+          {check !== null && check.ok && (
+            <span className="badge good">
+              {L.checkOk(check.latencyMs, check.worked === 'query' ? L.placementQuery : L.placementHeader)}
+            </span>
+          )}
+          {check !== null && !check.ok && <span className="badge bad">{L.checkFail}</span>}
+        </div>
+        {check !== null && !check.ok && (
+          <div className="errors">
+            <p>{L.checkFailHint}</p>
+            <p className="hint">{check.detail}</p>
+          </div>
+        )}
+
+        <div className="row">
+          <label>
+            {L.model}
+            {usable.length > 0 ? (
+              <select value={view.model} onChange={(e) => void apply({ model: e.target.value })}>
+                <option value="">{T.fields.choose}</option>
+                {usable.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.id}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                style={{ width: '240px' }}
+                value={view.model}
+                onChange={(e) => setView({ ...view, model: e.target.value })}
+                onBlur={() => void apply({ model: view.model })}
+              />
+            )}
+          </label>
+          <span className="hint">{usable.length > 0 ? L.modelsFound(usable.length) : L.modelPick}</span>
+        </div>
+      </div>
+
+      {/* ③ ★ 接入哪些环节 —— 使用者点名要的那一块 */}
+      <h4 style={{ marginTop: '14px' }}>{L.features}</h4>
+      <p className="hint">{L.featuresHint}</p>
+      <div className="stack">
+        {FEATURES.map((f) => {
+          const t = featureText(f);
+          return (
+            <div className="row" key={f}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={view.features[f]}
+                  onChange={(e) => void apply({ features: { ...view.features, [f]: e.target.checked } })}
+                />
+                {t.name}
+              </label>
+              <span className="hint">{t.hint}</span>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* ④ 其余设置：折叠。有默认值，一般不用动 */}
+      <button className="linky" onClick={() => setAdvanced(!advanced)}>
+        {L.advanced}
+      </button>
+      {advanced && (
+        <div className="stack">
+          <div className="row">
+            <label>
+              {L.persona}
+              <select value={view.persona} onChange={(e) => void apply({ persona: e.target.value as 'balanced' })}>
+                <option value="cautious">{L.personaCautious}</option>
+                <option value="balanced">{L.personaBalanced}</option>
+                <option value="aggressive">{L.personaAggressive}</option>
+              </select>
+            </label>
+            <span className="hint">{L.personaHint}</span>
+          </div>
+          <div className="row">
+            <label>
+              {L.temperature}
+              <select
+                value={view.temperatureTenths}
+                onChange={(e) => void apply({ temperatureTenths: Number(e.target.value) })}
+              >
+                {[0, 3, 7, 10].map((t) => (
+                  <option key={t} value={t}>
+                    {t / 10}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="hint">{L.temperatureHint}</span>
+          </div>
+          <div className="row">
+            <label>
+              {L.timeout}
+              <input
+                type="number"
+                className="money"
+                style={{ width: '70px' }}
+                value={Math.round(view.timeoutMs / 1000)}
+                onChange={(e) => void apply({ timeoutMs: Math.max(1, Math.trunc(Number(e.target.value))) * 1000 })}
+              />
+            </label>
+            <span className="hint">{L.timeoutHint}</span>
+          </div>
+          <div className="row">
+            <label>
+              {L.maxCalls}
+              <input
+                type="number"
+                className="money"
+                style={{ width: '80px' }}
+                value={view.maxCallsPerGame}
+                onChange={(e) => void apply({ maxCallsPerGame: Math.max(0, Math.trunc(Number(e.target.value))) })}
+              />
+            </label>
+            <span className="hint">{L.maxCallsHint}</span>
+          </div>
+          <div className="row">
+            <label>
+              {L.advisorPerMinute}
+              <input
+                type="number"
+                className="money"
+                style={{ width: '70px' }}
+                value={view.advisorPerMinute}
+                onChange={(e) => void apply({ advisorPerMinute: Math.max(0, Math.trunc(Number(e.target.value))) })}
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* ⑤ 用得怎么样 */}
+      <h4 style={{ marginTop: '14px' }}>{L.stats}</h4>
+      <p className="hint">{L.statsHint}</p>
+      {stats !== null && <Stats stats={stats} />}
+      {saved && <p className="hint">{L.saved}</p>}
+    </div>
+  );
+}

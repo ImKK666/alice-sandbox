@@ -26,6 +26,9 @@ import type {
   RoomListEntry,
   SubmitResponse,
   WireQueued,
+  LlmCheckResult,
+  LlmStateResponse,
+  LlmUpdateRequest,
 } from '../../server/protocol.ts';
 import { PROTOCOL_VERSION } from '../../server/protocol.ts';
 
@@ -236,4 +239,44 @@ export function openStream(
       if (pollTimer !== null) clearTimeout(pollTimer);
     },
   };
+}
+
+// ============================================================================
+// LLM 设置（M7）
+// ============================================================================
+//
+// 三个端点，全部要讲师身份。⚠️ **响应里从来没有 apiKey** —— 服务端不回传，
+// 所以界面上「读出来改一个字符再存回去」这条路根本不存在（见 server/llm/service.ts）。
+
+export async function llmState(hostToken: string): Promise<LlmStateResponse | null> {
+  const res = await fetch(`/api/host/llm?hostToken=${encodeURIComponent(hostToken)}`);
+  if (!res.ok) return null;
+  return (await res.json()) as LlmStateResponse;
+}
+
+/** `apiKey` 传空字符串 = 不动 key。改别的设置时不必重输一遍 */
+export async function llmUpdate(
+  hostToken: string,
+  patch: LlmUpdateRequest['patch'],
+): Promise<LlmStateResponse | null> {
+  const res = await fetch('/api/host/llm', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ hostToken, patch }),
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as LlmStateResponse;
+}
+
+/** 自检。**唯一**一个会真的打网络到模型那边的按钮 */
+export async function llmCheck(
+  hostToken: string,
+): Promise<(LlmCheckResult & LlmStateResponse) | null> {
+  const res = await fetch('/api/host/llm/check', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ hostToken }),
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as LlmCheckResult & LlmStateResponse;
 }

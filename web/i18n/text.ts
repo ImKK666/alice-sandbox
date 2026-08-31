@@ -732,6 +732,77 @@ export const T = {
       sectionSeats: '各队状态',
       sectionTools: '课堂用品',
       sectionConfig: '开课前配一次',
+      // ---------------------------------------------------------------- LLM
+      //
+      // 使用者的要求：**「设置都在老师控制台，单独设置 LLM，
+      // 包括 LLM 接入哪些环节。」** 所以它是一整块，不是塞进「开课前配一次」。
+      llm: {
+        section: 'AI（大模型）',
+        sectionHint: '配一次就不用再管。没配的时候全部环节自动关着 —— 不影响上课。',
+
+        // 三样要填的东西
+        baseUrl: '网关地址',
+        baseUrlHint: '你的代理网关根地址。服务端会自己从 /v1beta 往后拼',
+        apiKey: 'API Key',
+        apiKeyKept: (tail: string) => `已保存（末四位 ${tail}）。留空 = 不改动`,
+        apiKeyNone: '还没保存过',
+        apiKeyHint: '★ 只存在服务器上，永远不会回传到这个页面。改只能整条覆盖。',
+        model: '模型',
+        modelPick: '先点自检，从网关支持的模型里选',
+        modelManual: '手填',
+
+        // 自检
+        check: '自检：测一下通不通',
+        checking: '正在测……',
+        checkOk: (ms: number, placement: string) => `通了（${ms} 毫秒，key 走${placement}）`,
+        checkFail: '不通',
+        checkFailHint: '两种 key 放法都试过了。下面是各自的错：',
+        placementHeader: '请求头',
+        placementQuery: '查询串',
+        modelsFound: (n: number) => `网关支持 ${n} 个模型`,
+        modelUnusable: '不支持生成，不能选',
+        notConfigured: '先填网关地址和 API Key',
+
+        // ★ 接入哪些环节
+        features: '接入哪些环节',
+        featuresHint: '每一个都能单独关。关掉之后那一处退回没有 AI 时的行为。',
+        featureSeat: 'AI 席位',
+        featureSeatHint: '队伍不满时 AI 顶一个席位；单人练习时全场都是 AI',
+        featureReview: '每季战术复盘',
+        featureReviewHint: 'AI 席位每季回顾一次，按情况调整策略。调用量翻一倍多',
+        featureAdvisor: '学生顾问',
+        featureAdvisorHint: '学生右下角的聊天框，随时能问「我现在该干嘛」',
+        featureDebrief: '复盘讲评',
+        featureDebriefHint: '年末拿复盘卡的数据写一段「你这一年为什么亏」',
+
+        // 其余（都有默认值，一般不用动）
+        advanced: '其余设置（有默认值，一般不用动）',
+        persona: 'AI 性格',
+        personaCautious: '保守',
+        personaBalanced: '均衡',
+        personaAggressive: '激进',
+        personaHint: '只影响 AI 的偏好，不改变它能做什么',
+        temperature: '发挥程度',
+        temperatureHint: '低 = 稳定，高 = 多变。默认 0.7',
+        timeout: '超时（秒）',
+        timeoutHint: '超过就落回规则策略，学生看不出换人了',
+        maxCalls: '每局调用上限',
+        maxCallsHint: '防跑飞。用完之后全部环节自动落回规则，不报错',
+        advisorPerMinute: '每队每分钟提问次数',
+
+        // 统计
+        stats: '这一局用得怎么样',
+        statsHint: 'AI 变笨是隐形的 —— 兜底占比高就说明模型或 prompt 出了问题',
+        statCalls: '已用调用',
+        statOk: '一次就对',
+        statRepaired: '修一下才对',
+        statFallback: '落回规则',
+        statLast: '最近一次',
+        statNone: '这一局还没调用过',
+        save: '保存',
+        saved: '已保存',
+      },
+
       sectionDanger: '危险操作',
       sectionDangerHint: '这一栏会改学生的账本，且学生看得见。不确定就别点',
       nobodyWaiting: '各队都交了，可以推进',

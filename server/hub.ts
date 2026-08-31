@@ -25,6 +25,8 @@ import { RULES } from '../engine/rules.ts';
 import type { Rules } from '../engine/rules.ts';
 import { DEV_SESSION, withOverrides, type Session } from '../engine/session.ts';
 import { createAuth, clearCookie, readCookie, sessionCookie, type Auth } from './auth.ts';
+import { createLlmService, selfCheck } from './llm/service.ts';
+import type { Transport } from './llm/transport.ts';
 import { S } from './text.ts';
 import { systemClock, type Clock } from './clock.ts';
 import { newToken, normalizeRoomCode } from './ids.ts';
@@ -38,6 +40,8 @@ import type {
   HostRequest,
   JoinRequest,
   JoinResponse,
+  LlmStateResponse,
+  LlmUpdateRequest,
   LoginRequest,
   LoginResponse,
   ProjectorView,
@@ -99,6 +103,13 @@ export type ServeOptions = {
   readonly offlineGraceMs?: number;
   /** 心跳间隔。给 0 就不起定时器 —— 测试里手动 pump() */
   readonly tickMs?: number;
+  /**
+   * LLM 传输的注入口，**只给测试**。
+   *
+   * 不给就用真的 `fetch`。有了它，端到端测试能验完整条「控台改设置 → 自检 →
+   * 统计更新」的路，而 `ci.sh` 仍然一个网络请求都不发（M7 验收第 5 条）。
+   */
+  readonly llmTransport?: Transport;
   readonly clock?: Clock;
   /** 空房间多久回收。默认 6 小时 */
   readonly roomIdleMs?: number;
@@ -113,6 +124,20 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
   const rules = opts.rules ?? RULES;
   const auth = createAuth(opts.hostPassword);
   const registry = createRegistry();
+
+  /**
+   * LLM 的唯一一处设置（M7）。
+   *
+   * 使用者定的：**设置全在讲师控台**，服务端只提供存放和自检。
+   * 没配 key 的时候它一律返回「这个环节关着」—— 不报错、不弹窗，就是没有 AI，
+   * 与 M7 之前的行为**逐字节相同**。
+   */
+  const llm = createLlmService({
+    clock,
+    dataDir: opts.dataDir ?? null,
+    ...(opts.llmTransport === undefined ? {} : { transport: opts.llmTransport }),
+    ...(process.env.GEMINI_API_KEY === undefined ? {} : { envKey: process.env.GEMINI_API_KEY }),
+  });
   const startedWall = clock.wall();
 
   // M5 那条兼容路径：`hostToken` 直接当一个已登录的会话用，测试与 `--open` 靠它
@@ -215,6 +240,9 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
       return sendJson(res, 200, { ok: true, rooms: registry.list() });
     }
     if (path === '/api/host/diagnostics' && req.method === 'GET') return void handleDiagnostics(req, res);
+    if (path === '/api/host/llm' && req.method === 'GET') return void handleLlmState(req, res);
+    if (path === '/api/host/llm' && req.method === 'POST') return void handleLlmUpdate(req, res);
+    if (path === '/api/host/llm/check' && req.method === 'POST') return void handleLlmCheck(req, res);
     if (path === '/api/projector' && req.method === 'GET') return void handleProjector(req, res);
 
     if (path === '/api/join' && req.method === 'POST') return void handleJoin(req, res);
@@ -307,6 +335,39 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
     }
     rt.pump(true);
     sendJson(res, 200, { ok: true, code: rt.code } satisfies CreateRoomResponse);
+  };
+
+  // ──────────────────────────────────────────────────────────── LLM 设置
+  //
+  // 三个端点，全部要讲师身份。⚠️ **一个都不回传 apiKey** —— 控台只看得到
+  // `hasKey` 和末四位。改 key 是整条覆盖，读不出来。
+  const llmState = (): LlmStateResponse => ({ ok: true, settings: llm.view(), stats: llm.stats() });
+
+  const handleLlmState = (req: IncomingMessage, res: ServerResponse): void => {
+    if (hostSession(req) === null) return sendJson(res, 403, { ok: false });
+    sendJson(res, 200, llmState());
+  };
+
+  const handleLlmUpdate = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const body = await readJson<LlmUpdateRequest>(req);
+    if (body === null || hostSession(req, body as { hostToken?: string }) === null) {
+      return sendJson(res, 403, { ok: false });
+    }
+    llm.update(body.patch ?? {});
+    sendJson(res, 200, llmState());
+  };
+
+  /**
+   * 自检。两种 key 放法都试，通了的那种自动记下来。
+   *
+   * 这是**唯一**一个会真的打网络的端点，而且只有讲师按按钮时才打 ——
+   * `ci.sh` 因此仍然一个网络请求都不发（M7 验收第 5 条）。
+   */
+  const handleLlmCheck = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const body = await readJson<{ hostToken?: string }>(req);
+    if (hostSession(req, body ?? undefined) === null) return sendJson(res, 403, { ok: false });
+    const result = await selfCheck(llm);
+    sendJson(res, 200, { ...result, settings: llm.view(), stats: llm.stats() });
   };
 
   const handleDiagnostics = (req: IncomingMessage, res: ServerResponse): void => {

@@ -271,6 +271,11 @@ try {
     renderToString(h(Coach, { where: '第 2 年 · 第 3 季 · 生产', tasks, queued: 3, submitted: true, anytimeLabel: '随时' })),
   );
 
+  // LLM 设置面板（M7）。它首屏是「还在拉设置」那一屏 —— SSR 里 fetch 跑不了，
+  // 所以渲出来的正是讲师打开控台第一眼看到的东西，那一屏也得渲得对
+  const { LlmPanel } = await server.ssrLoadModule('/net/LlmPanel.tsx');
+  ok('LlmPanel · 讲师控台的 AI 设置', renderToString(h(LlmPanel, { hostToken: 'tok' })));
+
   // 冻结遮罩：M5 验收第 5 条要它在一秒内出现在 30 块屏幕上，那它先得渲得出来
   ok(
     'HostPanel · 冻结中',

@@ -376,3 +376,85 @@ export function parseLastEventId(header: string | undefined | null): number {
   const n = Number(header);
   return Number.isSafeInteger(n) && n >= 0 ? n : 0;
 }
+
+// ============================================================================
+// LLM 设置（M7）
+// ============================================================================
+//
+// 使用者的要求：**「设置都在老师控制台，单独设置 LLM，包括 LLM 接入哪些环节。」**
+// 所以这一段是那份设置的线格式。
+//
+// 它放在 protocol.ts 而不是 `server/llm/service.ts`，理由和别的线格式一样：
+// 那个文件 import 了 `node:fs`（要落盘），而本文件是**两端共用**的，
+// 界面 import 了它就打不了包。类型放这儿、实现放那儿，是同一条分层。
+//
+// ⚠️ 这里**没有 apiKey 字段**，而且是故意的：key 从来不回传给浏览器。
+//    控台看到的只有 `hasKey` 和末四位。
+
+/** key 放请求头还是查询串。网关怎么透传只有真机上才知道，所以两条都留 */
+export type KeyPlacement = 'header' | 'query';
+
+/** AI 席位的性格。只进 prompt，**不进规则** —— 它改的是偏好，不是能做什么 */
+export type Persona = 'cautious' | 'balanced' | 'aggressive';
+
+/** 四个接入点，每一个都能单独关 */
+export type LlmFeature = 'seat' | 'review' | 'advisor' | 'debrief';
+
+export type LlmSettings = {
+  /** 网关根。服务端从 `/v1beta` 开始拼 */
+  readonly baseUrl: string;
+  readonly model: string;
+  readonly keyPlacement: KeyPlacement;
+  /** 十分之一为单位的整数（7 = 0.7）。不让小数进配置文件 */
+  readonly temperatureTenths: number;
+  readonly timeoutMs: number;
+  readonly features: { readonly [K in LlmFeature]: boolean };
+  /** 每局最多打多少次网络（含重试）。防跑飞 */
+  readonly maxCallsPerGame: number;
+  /** 每个席位每分钟最多问几次顾问 */
+  readonly advisorPerMinute: number;
+  readonly persona: Persona;
+};
+
+/** 控台看得到的那一份 */
+export type LlmSettingsView = LlmSettings & {
+  readonly hasKey: boolean;
+  /** 末四位，用来确认「存进去的是不是我以为的那把」 */
+  readonly keyTail: string;
+  /** 三样都齐了才算配好 */
+  readonly ready: boolean;
+};
+
+export type LlmStats = {
+  /** 网络请求次数，含修复重试。预算按它扣 */
+  readonly calls: number;
+  readonly ok: number;
+  readonly repaired: number;
+  readonly fallback: number;
+  readonly lastOutcome: string;
+  readonly lastDetail: string;
+  readonly lastLatencyMs: number;
+};
+
+/** 自检结果。两种 key 放法都试过之后的结论 */
+export type LlmCheckResult = {
+  readonly ok: boolean;
+  readonly worked: KeyPlacement | null;
+  /** 网关实际支持的模型 —— 让讲师从里面选，比让他猜模型名靠谱 */
+  readonly models: readonly { readonly id: string; readonly usable: boolean }[];
+  readonly latencyMs: number;
+  /** 两种都不通时，两条错误分开报 */
+  readonly detail: string;
+};
+
+/** `POST /api/host/llm`。`apiKey` 传空字符串 = 不动 key */
+export type LlmUpdateRequest = {
+  readonly hostToken: string;
+  readonly patch: Partial<LlmSettings> & { readonly apiKey?: string };
+};
+
+export type LlmStateResponse = {
+  readonly ok: boolean;
+  readonly settings: LlmSettingsView;
+  readonly stats: LlmStats;
+};

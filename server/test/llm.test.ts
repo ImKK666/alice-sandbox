@@ -12,6 +12,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as pathJoin } from 'node:path';
 
 import { RULES } from '../../engine/rules.ts';
 import { FEN_PER_W } from '../../engine/money.ts';
@@ -25,6 +28,7 @@ import {
   checkYearPlan,
   extractJson,
 } from '../llm/schema.ts';
+import { LLM_FEATURES, createLlmService, selfCheck } from '../llm/service.ts';
 import type { LlmRequest, LlmResponse, Transport } from '../llm/transport.ts';
 
 // ============================================================================
@@ -290,4 +294,159 @@ test('三种性格各有各的话，不是同一句换个词', () => {
   const all = [P.persona.cautious, P.persona.balanced, P.persona.aggressive];
   assert.equal(new Set(all).size, 3);
   for (const t of all) assert.ok(t.length >= 20);
+});
+
+// ============================================================================
+// ⑤ 设置：讲师控台的那一处
+// ============================================================================
+
+test('没配 key 时所有环节自动关着 —— 不报错，就是没有 AI', () => {
+  const svc = createLlmService({ clock: manualClock(0), dataDir: null });
+  assert.equal(svc.view().ready, false);
+  assert.equal(svc.view().hasKey, false);
+  for (const f of LLM_FEATURES) assert.equal(svc.enabled(f), false, `${f} 不该在没配 key 时可用`);
+  assert.equal(svc.client(), null, '没配齐就该拿不到客户端，调用方据此走规则路径');
+});
+
+test('★ 配齐三样就全部就绪，四个环节默认全开 —— 不该让讲师再一个个打开', () => {
+  const svc = createLlmService({ clock: manualClock(0), dataDir: null });
+  svc.update({ baseUrl: 'https://gw.example', model: 'm', apiKey: 'k-abcd1234' });
+  assert.equal(svc.view().ready, true);
+  for (const f of LLM_FEATURES) assert.equal(svc.enabled(f), true, `${f} 应当默认开着`);
+});
+
+test('★ key 只进不出：view 里没有它，只有末四位', () => {
+  const svc = createLlmService({ clock: manualClock(0), dataDir: null });
+  svc.update({ baseUrl: 'https://gw.example', model: 'm', apiKey: 'super-secret-9876' });
+  const v = svc.view() as unknown as Record<string, unknown>;
+  assert.equal(v.apiKey, undefined, '控台那一份里绝不能有 apiKey');
+  assert.equal(JSON.stringify(v).includes('super-secret'), false);
+  assert.equal(svc.view().keyTail, '9876');
+});
+
+test('★ 改别的设置不会把 key 清掉 —— 空字符串 = 不动', () => {
+  const svc = createLlmService({ clock: manualClock(0), dataDir: null });
+  svc.update({ baseUrl: 'https://gw.example', model: 'm', apiKey: 'k-1111' });
+  svc.update({ temperatureTenths: 3 });          // 完全没提 apiKey
+  assert.equal(svc.view().hasKey, true);
+  svc.update({ apiKey: '' });                    // 显式传空
+  assert.equal(svc.view().hasKey, true, '空字符串是「不动」，不是「清空」');
+  assert.equal(svc.view().temperatureTenths, 3);
+});
+
+test('单个环节关掉之后只影响那一个', () => {
+  const svc = createLlmService({ clock: manualClock(0), dataDir: null });
+  svc.update({ baseUrl: 'b', model: 'm', apiKey: 'k' });
+  svc.update({ features: { ...svc.view().features, advisor: false } });
+  assert.equal(svc.enabled('advisor'), false);
+  assert.equal(svc.enabled('seat'), true);
+});
+
+test('★ 预算用完之后所有环节自动落回规则 —— 账单是月底才知道的', () => {
+  const svc = createLlmService({ clock: manualClock(0), dataDir: null });
+  svc.update({ baseUrl: 'b', model: 'm', apiKey: 'k', maxCallsPerGame: 3 });
+  svc.record('ok', 2, 100, '');
+  assert.equal(svc.enabled('seat'), true);
+  svc.record('repaired', 2, 100, ''); // 预算按 requests 扣，不是按调用次数
+  assert.equal(svc.enabled('seat'), false);
+  assert.equal(svc.stats().calls, 4);
+  svc.resetBudget();
+  assert.equal(svc.enabled('seat'), true);
+});
+
+test('统计把「一次就对」「修一下才对」「落回规则」分开 —— AI 变笨是隐形的', () => {
+  const svc = createLlmService({ clock: manualClock(0), dataDir: null });
+  svc.record('ok', 1, 10, '');
+  svc.record('repaired', 2, 20, '');
+  svc.record('offline', 1, 30, 'timeout');
+  const s = svc.stats();
+  assert.deepEqual([s.ok, s.repaired, s.fallback], [1, 1, 1]);
+  assert.equal(s.lastOutcome, 'offline');
+  assert.equal(s.lastDetail, 'timeout');
+});
+
+test('顾问限流：每分钟到上限就拒，过了一分钟又能问', () => {
+  const clock = manualClock(0);
+  const svc = createLlmService({ clock, dataDir: null });
+  svc.update({ baseUrl: 'b', model: 'm', apiKey: 'k', advisorPerMinute: 2 });
+  assert.equal(svc.takeAdvisorSlot('S1'), true);
+  assert.equal(svc.takeAdvisorSlot('S1'), true);
+  assert.equal(svc.takeAdvisorSlot('S1'), false, '第三次要拦下来');
+  assert.equal(svc.takeAdvisorSlot('S2'), true, '限的是每个席位，不是全班');
+  clock.advance(61_000);
+  assert.equal(svc.takeAdvisorSlot('S1'), true);
+});
+
+test('设置落盘并且能读回来，key 也在里面', () => {
+  const dir = mkdtempSync(pathJoin(tmpdir(), 'llm-'));
+  const a = createLlmService({ clock: manualClock(0), dataDir: dir });
+  a.update({ baseUrl: 'https://gw.example', model: 'm', apiKey: 'k-7777', persona: 'aggressive' });
+
+  const b = createLlmService({ clock: manualClock(0), dataDir: dir });
+  assert.equal(b.view().ready, true);
+  assert.equal(b.view().keyTail, '7777');
+  assert.equal(b.view().persona, 'aggressive');
+
+  // ⚠️ 落盘文件权限：key 是明文，至少不能让同机别的用户读到
+  assert.equal(statSync(pathJoin(dir, 'llm.json')).mode & 0o077, 0);
+});
+
+test('控台存过就以控台为准，环境变量只在没存过时兜底', () => {
+  const dir = mkdtempSync(pathJoin(tmpdir(), 'llm-'));
+  const a = createLlmService({ clock: manualClock(0), dataDir: dir, envKey: 'env-0000' });
+  assert.equal(a.view().keyTail, '0000', '没存过时用环境变量');
+  a.update({ apiKey: 'console-1234' });
+
+  const b = createLlmService({ clock: manualClock(0), dataDir: dir, envKey: 'env-0000' });
+  assert.equal(b.view().keyTail, '1234', '存过之后就该以控台为准，不存在「听谁的」');
+});
+
+// ============================================================================
+// ⑥ 自检
+// ============================================================================
+
+test('★ 自检把两种 key 放法都试一遍，通了的那种自动记下来', async () => {
+  // 网关只认查询串的情况：讲师默认选的是请求头，自检要替他找出来并改掉，
+  // 而不是丢一个 401 让他自己猜
+  const seen: string[] = [];
+  const transport: Transport = async (req) => {
+    seen.push(req.url.includes('key=') ? 'query' : 'header');
+    if (!req.url.includes('key=')) return { status: 401, text: 'missing key' };
+    return { status: 200, text: JSON.stringify({ models: [{ name: 'models/g1', supportedGenerationMethods: ['generateContent'] }] }) };
+  };
+  const svc = createLlmService({ clock: manualClock(0), dataDir: null, transport });
+  svc.update({ baseUrl: 'https://gw.example', model: 'm', apiKey: 'k' });
+
+  const res = await selfCheck(svc);
+  assert.equal(res.ok, true);
+  assert.equal(res.worked, 'query');
+  assert.deepEqual(seen, ['header', 'query'], '先试讲师选的那种，不通再试另一种');
+  assert.equal(svc.view().keyPlacement, 'query', '通了的那种要留下来，别让他自己去猜单选框');
+  assert.deepEqual(res.models.map((m) => m.id), ['g1']);
+});
+
+test('两种都不通时，两条错误分开报 —— 只说「失败」排查不动', async () => {
+  const svc = createLlmService({
+    clock: manualClock(0),
+    dataDir: null,
+    transport: async () => ({ status: 0, text: 'ENOTFOUND gw.example' }),
+  });
+  svc.update({ baseUrl: 'https://gw.example', model: 'm', apiKey: 'k' });
+  const res = await selfCheck(svc);
+  assert.equal(res.ok, false);
+  assert.ok(res.detail.includes('header:'));
+  assert.ok(res.detail.includes('query:'));
+});
+
+test('没配 key 就点自检：给一个明确的原因，不去打网络', async () => {
+  let hits = 0;
+  const svc = createLlmService({
+    clock: manualClock(0),
+    dataDir: null,
+    transport: async () => { hits += 1; return { status: 200, text: '{}' }; },
+  });
+  const res = await selfCheck(svc);
+  assert.equal(res.ok, false);
+  assert.equal(res.detail, 'NO_KEY_OR_BASEURL');
+  assert.equal(hits, 0);
 });

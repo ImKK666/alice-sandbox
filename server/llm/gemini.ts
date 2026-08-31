@@ -34,7 +34,8 @@ import { P } from './prompt.ts';
 import { extractJson, type Checked, type GeminiSchema } from './schema.ts';
 import { fetchTransport, type Transport } from './transport.ts';
 
-export type KeyPlacement = 'header' | 'query';
+import type { KeyPlacement } from '../protocol.ts';
+export type { KeyPlacement };
 
 export type GeminiConfig = {
   /** 网关根。末尾有没有斜杠都行 */

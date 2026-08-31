@@ -31,6 +31,7 @@ import { formatW } from '../components/money.ts';
 import { DISCLOSURE_NAMES, REPORT_MODE_NAMES, T } from '../i18n/text.ts';
 import type { HostCommand, PendingJoinInfo, RoomInfo } from '../../server/protocol.ts';
 import { copyText, diagnosticsUrl, hostCommand, standingsUrl } from './client.ts';
+import { LlmPanel } from './LlmPanel.tsx';
 
 export type HostPanelProps = {
   readonly hostToken: string;
@@ -304,6 +305,8 @@ export function HostPanel({ hostToken, room, animation, onAnimation }: HostPanel
       {/* ---------------------------------------------------- 上帝模式
           控台上唯一会改学生账本的控件，所以放最后、用红框圈起来。
           C.6：课堂权威靠透明维持 —— 学生端看得见这一笔，老师自己更要看清楚 */}
+      {/* AI 设置。单独一块 —— 使用者要求「单独设置 LLM」 */}
+      <LlmPanel hostToken={hostToken} />
       <div className="card danger-zone">
         <h3>{T.net.host.sectionDanger}</h3>
         <p className="hint">{T.net.host.sectionDangerHint}</p>
