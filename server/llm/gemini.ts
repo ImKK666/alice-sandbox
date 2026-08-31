@@ -89,6 +89,7 @@ function urlFor(cfg: GeminiConfig, path: string): string {
 function headersFor(cfg: GeminiConfig): Record<string, string> {
   const h: Record<string, string> = { 'content-type': 'application/json' };
   if (cfg.keyPlacement === 'header') h['x-goog-api-key'] = cfg.apiKey;
+  if (cfg.keyPlacement === 'bearer') h.authorization = `Bearer ${cfg.apiKey}`;
   return h;
 }
 
@@ -139,6 +140,16 @@ export type GeminiClient = {
 
   /** 自检：网关支持哪些模型。拿不到就返回空数组，由界面退回手填 */
   listModels(): Promise<{ readonly ok: boolean; readonly models: readonly ModelInfo[]; readonly detail: string; readonly latencyMs: number }>;
+
+  /**
+   * 最小的一次**真**调用：确认这个网关真的能生成。
+   *
+   * 存在的理由很具体：**很多代理网关只转发 `generateContent`，不转发列模型接口。**
+   * 那种网关上 `listModels()` 会 404，而它其实完全能用 —— 如果自检只看列模型，
+   * 就会把一个好网关判成「不通」，讲师照着排查一晚上也查不出问题在哪。
+   * 所以自检的兜底是**去打我们真正会用的那个接口**。
+   */
+  ping(): Promise<{ readonly ok: boolean; readonly detail: string; readonly latencyMs: number }>;
 };
 
 export function createGeminiClient(cfg: GeminiConfig, deps: GeminiDeps): GeminiClient {
@@ -231,7 +242,15 @@ export function createGeminiClient(cfg: GeminiConfig, deps: GeminiDeps): GeminiC
       const body = JSON.parse(res.text) as {
         models?: { name?: string; displayName?: string; supportedGenerationMethods?: string[] }[];
       };
-      const models = (body.models ?? []).map((m) => ({
+      // ⚠️ **200 但没有 `models` 数组 ≠ 成功。**
+      //    有些网关对任何路径都回 200（一个空对象、一段占位 JSON、甚至一份别的东西）。
+      //    当成「列出来了，只是一个都没有」的话，界面会给一个空下拉、自检会说「通了」，
+      //    而**真正要用的生成接口从来没被试过** —— 讲师要等到上课时才发现不能用。
+      //    答不出模型就算这条路不通，让自检去打生成接口那一轮。
+      if (!Array.isArray(body.models)) {
+        return { ok: false, models: [], detail: 'no models field', latencyMs };
+      }
+      const models = body.models.map((m) => ({
         // 回来的是 `models/gemini-x`，下拉里要的是 `gemini-x`
         id: (m.name ?? '').replace(/^models\//, ''),
         displayName: m.displayName ?? m.name ?? '',
@@ -243,5 +262,19 @@ export function createGeminiClient(cfg: GeminiConfig, deps: GeminiDeps): GeminiC
     }
   };
 
-  return { generate, listModels };
+  const ping: GeminiClient['ping'] = async () => {
+    const started = deps.clock.wall();
+    const res = await post(`/models/${encodeURIComponent(cfg.model)}:generateContent`, {
+      contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
+      // 只要一个 token 就够证明这条路是通的。别为自检烧钱
+      generationConfig: { maxOutputTokens: 8 },
+    });
+    const latencyMs = deps.clock.wall() - started;
+    if (res.status === 0) return { ok: false, detail: res.text.slice(0, 200), latencyMs };
+    if (res.status !== 200) return { ok: false, detail: `${res.status} ${res.text.slice(0, 200)}`, latencyMs };
+    // 200 就算通 —— 这一步验的是「这条路能走通」，不是「模型答得对不对」
+    return { ok: true, detail: '', latencyMs };
+  };
+
+  return { generate, listModels, ping };
 }

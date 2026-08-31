@@ -420,7 +420,8 @@ test('★ 自检把两种 key 放法都试一遍，通了的那种自动记下�
   const res = await selfCheck(svc);
   assert.equal(res.ok, true);
   assert.equal(res.worked, 'query');
-  assert.deepEqual(seen, ['header', 'query'], '先试讲师选的那种，不通再试另一种');
+  assert.deepEqual(seen, ['header', 'query'], '先试讲师选的那种，不通再试下一种');
+  assert.equal(res.verified, 'models', '列模型这条路通了，模型可以做成下拉');
   assert.equal(svc.view().keyPlacement, 'query', '通了的那种要留下来，别让他自己去猜单选框');
   assert.deepEqual(res.models.map((m) => m.id), ['g1']);
 });
@@ -434,8 +435,85 @@ test('两种都不通时，两条错误分开报 —— 只说「失败」排查
   svc.update({ baseUrl: 'https://gw.example', model: 'm', apiKey: 'k' });
   const res = await selfCheck(svc);
   assert.equal(res.ok, false);
-  assert.ok(res.detail.includes('header:'));
-  assert.ok(res.detail.includes('query:'));
+  assert.ok(res.detail.includes('models/header:'));
+  assert.ok(res.detail.includes('models/query:'));
+  assert.ok(res.detail.includes('generate/header:'), '列模型不通之后还要试真正的生成接口');
+});
+
+test('★ 网关只转发 generateContent（列模型 404）→ 仍然算通，模型名手填', async () => {
+  // 真机上撞出来的：**很多代理网关只转发生成接口**。
+  // 自检如果只看列模型，就会把一个完全能用的网关判成「不通」——
+  // 而讲师照着排查一晚上也查不出问题在哪，因为问题不在他那边。
+  const hits: string[] = [];
+  const transport: Transport = async (req) => {
+    const isList = !req.url.includes(':generateContent');
+    hits.push(isList ? 'list' : 'generate');
+    if (isList) return { status: 404, text: 'not found' };
+    return {
+      status: 200,
+      text: JSON.stringify({ candidates: [{ content: { parts: [{ text: 'pong' }] }, finishReason: 'STOP' }] }),
+    };
+  };
+  const svc = createLlmService({ clock: manualClock(0), dataDir: null, transport });
+  svc.update({ baseUrl: 'https://gw.example', model: 'gemini-x', apiKey: 'k' });
+
+  const res = await selfCheck(svc);
+  assert.equal(res.ok, true, '生成接口通了就该算通 —— 那才是我们真正要用的那个');
+  assert.equal(res.verified, 'generate');
+  assert.deepEqual(res.models, [], '列不出来就没有下拉，界面退回手填');
+  assert.ok(hits.includes('generate'), '列模型不通之后必须去打生成接口');
+});
+
+test('★ 200 但回文里没有 models 数组 → 算这条路不通，去试生成接口', async () => {
+  // 有些网关对任何路径都回 200（一个空对象、一段占位 JSON、甚至一份别的东西）。
+  // 当成「列出来了，只是一个都没有」的话，自检会说「通了」、下拉是空的，
+  // 而**真正要用的生成接口从来没被试过** —— 讲师要等到上课才发现不能用。
+  const hits: string[] = [];
+  const transport: Transport = async (req) => {
+    const isList = !req.url.includes(':generateContent');
+    hits.push(isList ? 'list' : 'generate');
+    if (isList) return { status: 200, text: JSON.stringify({ ok: true, message: 'hello' }) };
+    return {
+      status: 200,
+      text: JSON.stringify({ candidates: [{ content: { parts: [{ text: 'pong' }] }, finishReason: 'STOP' }] }),
+    };
+  };
+  const svc = createLlmService({ clock: manualClock(0), dataDir: null, transport });
+  svc.update({ baseUrl: 'https://gw.example', model: 'gemini-x', apiKey: 'k' });
+
+  const res = await selfCheck(svc);
+  assert.equal(res.ok, true);
+  assert.equal(res.verified, 'generate', '答不出模型就不算「列模型这条路通了」');
+  assert.ok(hits.includes('generate'));
+});
+
+test('★ 第三种 key 放法：Authorization: Bearer（自建代理网关很常见）', async () => {
+  const transport: Transport = async (req) => {
+    const auth = req.headers.authorization ?? '';
+    if (!auth.startsWith('Bearer ')) return { status: 401, text: 'unauthorized' };
+    return { status: 200, text: JSON.stringify({ models: [{ name: 'models/g1', supportedGenerationMethods: ['generateContent'] }] }) };
+  };
+  const svc = createLlmService({ clock: manualClock(0), dataDir: null, transport });
+  svc.update({ baseUrl: 'https://gw.example', model: 'm', apiKey: 'k' });
+
+  const res = await selfCheck(svc);
+  assert.equal(res.ok, true);
+  assert.equal(res.worked, 'bearer');
+  assert.equal(svc.view().keyPlacement, 'bearer', '通了的那种要留下来');
+});
+
+test('列模型不通、又还没填模型名 → 不去白打生成接口，直接说「先填模型名」', async () => {
+  const hits: string[] = [];
+  const transport: Transport = async (req) => {
+    hits.push(req.url);
+    return { status: 404, text: 'nope' };
+  };
+  const svc = createLlmService({ clock: manualClock(0), dataDir: null, transport });
+  svc.update({ baseUrl: 'https://gw.example', apiKey: 'k' }); // 没有 model
+
+  const res = await selfCheck(svc);
+  assert.equal(res.ok, false);
+  assert.ok(hits.every((u) => u.endsWith('/models') || u.includes('/models?')), '不该拿空模型名去打生成接口');
 });
 
 test('没配 key 就点自检：给一个明确的原因，不去打网络', async () => {

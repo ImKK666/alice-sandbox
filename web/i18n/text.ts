@@ -756,9 +756,15 @@ export const T = {
         checking: '正在测……',
         checkOk: (ms: number, placement: string) => `通了（${ms} 毫秒，key 走${placement}）`,
         checkFail: '不通',
-        checkFailHint: '两种 key 放法都试过了。下面是各自的错：',
+        checkFailHint: '三种 key 放法、列模型和生成两个接口都试过了。下面是各自的错：',
         placementHeader: '请求头',
         placementQuery: '查询串',
+        placementBearer: 'Bearer 头',
+        // ★ 只有生成通、列模型不通 —— 这是代理网关最常见的形态，不是故障
+        checkGenerateOnly:
+          '这个网关不转发「列模型」那个接口，所以下拉是空的 —— **但真正要用的生成接口已经验过，能用**。模型名手填即可。',
+        checkNeedModel: '先填一个模型名再自检 —— 列模型这条路不通时，只能拿具体模型去试生成',
+        probeHint: '还是不通就跑一次：node tools/llm-probe.mjs —— 它会把每一种拼法都试一遍，把网关的原话打出来',
         modelsFound: (n: number) => `网关支持 ${n} 个模型`,
         modelUnusable: '不支持生成，不能选',
         notConfigured: '先填网关地址和 API Key',

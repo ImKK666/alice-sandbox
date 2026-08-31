@@ -21,6 +21,7 @@
 
 import { useEffect, useState } from 'react';
 
+import { Rich } from '../components/Rich.tsx';
 import { T } from '../i18n/text.ts';
 import type {
   LlmCheckResult,
@@ -47,6 +48,13 @@ function whenText(tag: string): string {
   const y = Number(year);
   if (kind === 'plan') return L.decisionPlan(y);
   return L.decisionBid(y, round === 'formal');
+}
+
+function placementText(p: string | null): string {
+  const L = T.net.host.llm;
+  if (p === 'query') return L.placementQuery;
+  if (p === 'bearer') return L.placementBearer;
+  return L.placementHeader;
 }
 
 function sourceText(source: string): { readonly label: string; readonly cls: string } {
@@ -293,16 +301,20 @@ export function LlmPanel({ hostToken }: LlmPanelProps): React.JSX.Element {
             {checking ? L.checking : L.check}
           </button>
           {check !== null && check.ok && (
-            <span className="badge good">
-              {L.checkOk(check.latencyMs, check.worked === 'query' ? L.placementQuery : L.placementHeader)}
-            </span>
+            <span className="badge good">{L.checkOk(check.latencyMs, placementText(check.worked))}</span>
           )}
           {check !== null && !check.ok && <span className="badge bad">{L.checkFail}</span>}
         </div>
+        {/* ★ 只有生成通、列模型不通：这是代理网关最常见的形态，要说清楚它**不是故障** */}
+        {check !== null && check.ok && check.verified === 'generate' && (
+          <p className="hint"><Rich text={L.checkGenerateOnly} /></p>
+        )}
         {check !== null && !check.ok && (
           <div className="errors">
             <p>{L.checkFailHint}</p>
+            {view.model === '' && <p>{L.checkNeedModel}</p>}
             <p className="hint">{check.detail}</p>
+            <p className="hint">{L.probeHint}</p>
           </div>
         )}
 

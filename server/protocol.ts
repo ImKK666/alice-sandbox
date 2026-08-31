@@ -391,8 +391,14 @@ export function parseLastEventId(header: string | undefined | null): number {
 // ⚠️ 这里**没有 apiKey 字段**，而且是故意的：key 从来不回传给浏览器。
 //    控台看到的只有 `hasKey` 和末四位。
 
-/** key 放请求头还是查询串。网关怎么透传只有真机上才知道，所以两条都留 */
-export type KeyPlacement = 'header' | 'query';
+/**
+ * key 怎么送出去。网关怎么透传只有真机上才知道，所以三条都留，自检会挨个试：
+ *
+ *   · `header`  `x-goog-api-key: <key>`      —— Gemini 官方推荐
+ *   · `query`   `?key=<key>`                 —— 老写法，有些网关只认它
+ *   · `bearer`  `Authorization: Bearer <key>` —— 自建代理网关很常见的一种
+ */
+export type KeyPlacement = 'header' | 'query' | 'bearer';
 
 /** AI 席位的性格。只进 prompt，**不进规则** —— 它改的是偏好，不是能做什么 */
 export type Persona = 'cautious' | 'balanced' | 'aggressive';
@@ -440,6 +446,15 @@ export type LlmStats = {
 export type LlmCheckResult = {
   readonly ok: boolean;
   readonly worked: KeyPlacement | null;
+  /**
+   * 是靠哪一步验通的。
+   *
+   * · `models`   列模型接口通了 —— 模型可以从下拉里选
+   * · `generate` **列模型不通，但真正的生成接口通了**。很多代理网关只转发
+   *   `generateContent`，这时候模型名手填就行，功能一点不缺
+   * · `null`     没通
+   */
+  readonly verified: 'models' | 'generate' | null;
   /** 网关实际支持的模型 —— 让讲师从里面选，比让他猜模型名靠谱 */
   readonly models: readonly { readonly id: string; readonly usable: boolean }[];
   readonly latencyMs: number;

@@ -222,38 +222,76 @@ export function createLlmService(deps: LlmServiceDeps): LlmService {
 }
 
 /**
- * 自检：把两种 key 放法都试一遍，告诉讲师哪条通。
+ * 自检：把每一种 key 放法都试一遍，告诉讲师哪条通。
  *
  * 为什么不让他猜：网关怎么透传 key 只有在**那台机器上**才知道，
  * 而猜错的表现是 401 —— 一个既像「key 错了」又像「网关没配好」的错误。
- * 试两次比让他排查半小时便宜得多。
+ * 多打两次网络，比让他排查半小时便宜得多。
+ *
+ * ---------------------------------------------------------------------------
+ * ★ 两轮，第二轮才是要紧的那一轮
+ *
+ *   第一轮  `listModels()`      通了就能把模型做成下拉，讲师不用记模型名
+ *   第二轮  `ping()`（真生成）  **列模型不通时的兜底**
+ *
+ * 第二轮是真机上撞出来的：**很多代理网关只转发 `generateContent`，
+ * 不转发列模型那个接口。** 那种网关上第一轮必然 404，而它其实完全能用 ——
+ * 如果自检只看第一轮，就会把一个好网关判成「不通」，讲师照着排查一晚上
+ * 也查不出问题在哪，因为问题根本不在他那边。
+ *
+ * 所以判据换成了**「我们真正要用的那个接口通不通」**，
+ * 列模型退化成一个「顺便，通了就更好用」的东西。
  */
 export async function selfCheck(service: LlmService): Promise<LlmCheckResult> {
   const s = service.view();
   if (!s.hasKey || s.baseUrl === '') {
-    return { ok: false, worked: null, models: [], latencyMs: 0, detail: 'NO_KEY_OR_BASEURL' };
+    return { ok: false, worked: null, verified: null, models: [], latencyMs: 0, detail: 'NO_KEY_OR_BASEURL' };
   }
-  // 讲师原来选的那个先试 —— 大多数时候一次就成，不必白打第二次网络
-  const order: readonly KeyPlacement[] = s.keyPlacement === 'query' ? ['query', 'header'] : ['header', 'query'];
+  // 讲师原来选的那个排最前 —— 大多数时候一次就成，不必白打后面几次网络
+  const rest: readonly KeyPlacement[] = (['header', 'query', 'bearer'] as const).filter((k) => k !== s.keyPlacement);
+  const order: readonly KeyPlacement[] = [s.keyPlacement, ...rest];
   const problems: string[] = [];
+
+  /** 通了就把这种放法记下来。使用者要的是「配好之后不用再管」 */
+  const remember = (placement: KeyPlacement): void => {
+    if (placement !== s.keyPlacement) service.update({ keyPlacement: placement });
+  };
+
+  // ── 第一轮：列模型
   for (const placement of order) {
     const c = service.client({ keyPlacement: placement });
     if (c === null) break;
     const res = await c.listModels();
     if (res.ok) {
-      // 通的那种就记下来。使用者要的是「配好之后不用再管」——
-      // 让他自己去猜该选哪个单选框，是把排查成本转嫁给他
-      if (placement !== s.keyPlacement) service.update({ keyPlacement: placement });
+      remember(placement);
       return {
         ok: true,
         worked: placement,
+        verified: 'models',
         models: res.models.map((m) => ({ id: m.id, usable: m.usable })),
         latencyMs: res.latencyMs,
         detail: '',
       };
     }
-    problems.push(`${placement}: ${res.detail}`);
+    problems.push(`models/${placement}: ${res.detail}`);
   }
-  // 两种都不通：两条错误分开报，否则排查不动
-  return { ok: false, worked: null, models: [], latencyMs: 0, detail: problems.join(' | ') };
+
+  // ── 第二轮：直接打我们真正会用的那个接口
+  //    没填模型名就跳过 —— 那时候能给的最有用的回答是「先填一个模型名」，
+  //    而不是拿一个空模型名去打网络凑一条更费解的错误
+  if (s.model !== '') {
+    for (const placement of order) {
+      const c = service.client({ keyPlacement: placement });
+      if (c === null) break;
+      const res = await c.ping();
+      if (res.ok) {
+        remember(placement);
+        return { ok: true, worked: placement, verified: 'generate', models: [], latencyMs: res.latencyMs, detail: '' };
+      }
+      problems.push(`generate/${placement}: ${res.detail}`);
+    }
+  }
+
+  // 全不通：每一条错误分开报，否则排查不动
+  return { ok: false, worked: null, verified: null, models: [], latencyMs: 0, detail: problems.join(' | ') };
 }
