@@ -1,0 +1,218 @@
+{
+  "meta": {
+    "name": "示范局第一年黄金用例",
+    "purpose": "回归测试。实现引擎后按 actions 逐步回放，每步末的 cashAfter 必须完全相符。",
+    "source": "PPT 逐页还原 (S028-S179), 全部数字已在 docs/05-核对记录.md 中交叉验证",
+    "confidence": "现金流逐笔对平; 年末权益与利润表两条独立路径均得 53 / -17",
+    "knownDiscrepancy": "Q3 租赁线转产费 2W 源文件未收 — 见 quarters[2].actions 的 _discrepancy。若引擎严格按规则收费, Q3/Q4/年末余额各减 2, 权益仍为 53 (转产费是费用, 但示范局的53W是PPT给定值; 严格模式下应为 51)。回归测试请选 lenientMode 复现 PPT 原值。"
+  },
+
+  "setup": {
+    "cash": 70,
+    "factories": [],
+    "lines": [],
+    "productLicenses": [],
+    "marketAccess": ["local"],
+    "isoQualifications": [],
+    "orders": [
+      { "id": 1, "year": 1, "market": "local", "product": "P1", "qty": 1, "totalPrice": 6,  "deliveryDeadlineQuarter": 4, "paymentTermQuarters": 1 },
+      { "id": 2, "year": 1, "market": "local", "product": "P2", "qty": 2, "totalPrice": 16, "deliveryDeadlineQuarter": 4, "paymentTermQuarters": 2 }
+    ]
+  },
+
+  "yearStart": {
+    "cashBefore": 70,
+    "actions": [
+      { "step": 8, "action": "applyLongTermLoan", "amount": 10, "termYears": 5, "slot": "FY5", "cashDelta": 10 }
+    ],
+    "cashAfter": 80
+  },
+
+  "quarters": [
+    {
+      "quarter": 1,
+      "openingBalance": 80,
+      "actions": [
+        { "step": 5,  "action": "orderMaterial",   "material": "R1", "qty": 2, "cashDelta": 0,   "note": "下单不付钱" },
+        { "step": 6,  "action": "rentFactory",     "factory": "large", "cashDelta": -5 },
+        { "step": 8,  "action": "buildLine",       "lineType": "automatic", "installment": "1/2", "product": "P1", "cashDelta": -5,
+          "_added": "product:P1 为本轮补录。S102 盘面第 4 条线(自动线)标识为 P1, Q3 转产成 P2; 无此标识则 Q3 的 changeoverLine from:P1 无从校验。零现金影响。" },
+        { "step": 8,  "action": "buildLine",       "lineType": "flexible",  "installment": "1/3", "product": "P1", "cashDelta": -5,
+          "_added": "product:P1 为本轮补录。S102/S104 盘面第 3 条线(建设中的柔性线)标识为 P1; 缺它则 Q4 的「2xP1 + 2xP2」凑不出来。零现金影响。" },
+        { "step": 8,  "action": "buildLine",       "lineType": "leased",    "product": "P1", "cashDelta": 0,
+          "_added": "本轮补录：原 golden 从未建租赁线, 但 Q2 在它上面投产、年末又按它收 6W 维护费(11 = 1+2+2+6), 04 §2.12 的空闲产线表也把它列在 Q1(「可用但无资格」)。租赁线购置费 0W, 所以它在现金流水里本来就是隐形的 —— 这正是原文件漏掉它的原因。零现金影响。" },
+        { "step": 10, "action": "startProduction", "units": 0, "cashDelta": 0, "note": "无生产资格" },
+        { "step": 13, "action": "investRnD",       "product": "P1", "phase": "1/1", "cashDelta": -1 },
+        { "step": 13, "action": "investRnD",       "product": "P2", "phase": "1/2", "cashDelta": -1 },
+        { "step": 16, "action": "payAdminFee",     "cashDelta": -1 }
+      ],
+      "closingBalance": 62,
+      "check": "80 - 5 - 10 - 2 - 1 = 62"
+    },
+    {
+      "quarter": 2,
+      "openingBalance": 62,
+      "quarterStartEvents": ["P1生产资格到手"],
+      "actions": [
+        { "step": 3,  "action": "applyShortTermLoan", "amount": 20, "slot": "Q2", "cashDelta": 20 },
+        { "step": 4,  "action": "receiveMaterial",    "material": "R1", "qty": 2, "cashDelta": -2, "note": "入库才付钱" },
+        { "step": 5,  "action": "orderMaterial",      "material": "R2", "qty": 4, "cashDelta": 0 },
+        { "step": 8,  "action": "buildLine",          "lineType": "automatic", "installment": "2/2", "cashDelta": -5 },
+        { "step": 8,  "action": "buildLine",          "lineType": "flexible",  "installment": "2/3", "cashDelta": -5 },
+        { "step": 8,  "action": "buildLine",          "lineType": "manual",    "installment": "1/1", "cashDelta": -5 },
+        { "step": 10, "action": "startProduction",    "line": "manual", "product": "P1", "units": 1, "cashDelta": -1 },
+        { "step": 10, "action": "startProduction",    "line": "leased", "product": "P1", "units": 1, "cashDelta": -1 },
+        { "step": 13, "action": "investRnD",          "product": "P2", "phase": "2/2", "cashDelta": -1 },
+        { "step": 16, "action": "payAdminFee",        "cashDelta": -1 }
+      ],
+      "closingBalance": 61,
+      "check": "62 + 20 - 2 - 15 - 2 - 1 - 1 = 61"
+    },
+    {
+      "quarter": 3,
+      "openingBalance": 61,
+      "quarterStartEvents": ["自动线完工", "租赁线P1下线入库", "P2生产资格到手"],
+      "actions": [
+        { "step": 4,  "action": "receiveMaterial",    "material": "R2", "qty": 4, "cashDelta": -4 },
+        { "step": 5,  "action": "orderMaterial",      "material": "R1", "qty": 2, "cashDelta": 0 },
+        { "step": 5,  "action": "orderMaterial",      "material": "R2", "qty": 4, "cashDelta": 0 },
+        { "step": 8,  "action": "buildLine",          "lineType": "flexible", "installment": "3/3", "cashDelta": -5 },
+        { "step": 8,  "action": "changeoverLine",     "lineType": "automatic", "from": "P1", "to": "P2", "cashDelta": -2, "evidence": "S102 vs S104 第4条线标识 P1->P2" },
+        { "step": 8,  "action": "changeoverLine",     "lineType": "leased",    "from": "P1", "to": "P2", "cashDelta": 0,
+          "_discrepancy": "按 image58 租赁线转产费应为 2W, 但示范局未收 (Q3产线支出记录为7W而非9W)。落地时应收 2W, 届时本季 closingBalance 变为 45。详见 docs/05 §2.2③" },
+        { "step": 10, "action": "startProduction",    "line": "leased",    "product": "P2", "units": 1, "cashDelta": -1 },
+        { "step": 10, "action": "startProduction",    "line": "automatic", "product": "P2", "units": 1, "cashDelta": -1 },
+        { "step": 12, "action": "deliverOrder",       "orderId": 1, "product": "P1", "qty": 1, "createsReceivable": 6, "termQuarters": 1, "cashDelta": 0 },
+        { "step": 16, "action": "payAdminFee",        "cashDelta": -1 }
+      ],
+      "closingBalance": 47,
+      "check": "61 - 4 - 7 - 2 - 1 = 47"
+    },
+    {
+      "quarter": 4,
+      "openingBalance": 47,
+      "quarterStartEvents": ["柔性线完工", "手工线P1下线入库", "租赁线P2下线入库", "自动线P2下线入库"],
+      "actions": [
+        { "step": 4,  "action": "receiveMaterial",    "material": "R1", "qty": 2, "cashDelta": -2 },
+        { "step": 4,  "action": "receiveMaterial",    "material": "R2", "qty": 4, "cashDelta": -4 },
+        { "step": 10, "action": "startProduction",    "units": 4, "detail": "2xP1 + 2xP2, 四条线各1个", "cashDelta": -4 },
+        { "step": 11, "action": "collectReceivable",  "orderId": 1, "amount": 6, "cashDelta": 6 },
+        { "step": 12, "action": "deliverOrder",       "orderId": 2, "product": "P2", "qty": 2, "createsReceivable": 16, "termQuarters": 2, "cashDelta": 0 },
+        { "step": 15, "action": "developMarket",      "market": "regional",      "phase": 1, "cashDelta": -1 },
+        { "step": 15, "action": "developMarket",      "market": "domestic",      "phase": 1, "cashDelta": -1 },
+        { "step": 15, "action": "developMarket",      "market": "asian",         "phase": 1, "cashDelta": -1 },
+        { "step": 15, "action": "developMarket",      "market": "international", "phase": 1, "cashDelta": -1 },
+        { "step": 15, "action": "investISO",          "iso": "ISO9000",          "phase": 1, "cashDelta": -1 },
+        { "step": 16, "action": "payAdminFee",        "cashDelta": -1 },
+        { "step": 19, "action": "discountReceivable", "faceValue": 10, "discountFee": 1, "cashDelta": 9 }
+      ],
+      "closingBalance": 46,
+      "check": "47 - 6 - 4 + 6 - 5 - 1 + 9 = 46"
+    }
+  ],
+
+  "yearEnd": {
+    "cashBefore": 46,
+    "actions": [
+      { "step": 1, "action": "payOrderDefaultPenalty", "cashDelta": 0, "note": "无违约" },
+      { "step": 2, "action": "payMaintenance", "breakdown": { "manual": 1, "automatic": 2, "flexible": 2, "leased": 6 }, "cashDelta": -11 },
+      { "step": 3, "action": "depreciate", "amount": 0, "note": "建成第一年不计提" },
+      { "step": 4, "action": "renewMarketAndIso", "cashDelta": 0 },
+      { "step": 5, "action": "closeBooks", "clearExpenseZone": true }
+    ],
+    "cashAfter": 35
+  },
+
+  "expectedStatements": {
+    "incomeStatement": {
+      "salesRevenue": 22,
+      "directCost": 8,
+      "grossProfit": 14,
+      "overheadBreakdown": {
+        "adminFee": 4,
+        "advertising": 0,
+        "equipmentMaintenance": 11,
+        "changeover": 2,
+        "rent": 5,
+        "marketDevelopment": 4,
+        "isoQualification": 1,
+        "rnd": 3,
+        "information": 0,
+        "other": 0
+      },
+      "overheadTotal": 30,
+      "profitBeforeDepreciation": -16,
+      "depreciation": 0,
+      "profitBeforeInterest": -16,
+      "financialExpense": 1,
+      "financialExpenseNote": "贴息1W; 长贷利息年初付且长贷在付息步之后申请, 故第一年不发生",
+      "profitBeforeTax": -17,
+      "incomeTax": 0,
+      "netProfit": -17
+    },
+    "balanceSheet": {
+      "cash": 35,
+      "receivables": 6,
+      "workInProgress": 10,
+      "workInProgressDetail": "Q4投产 2xP1(2W) + 2xP2(3W)",
+      "finishedGoods": 2,
+      "finishedGoodsDetail": "1个P1未售",
+      "rawMaterials": 0,
+      "currentAssetsTotal": 53,
+      "factory": 0,
+      "factoryNote": "租的, 不入资产",
+      "productionLines": 30,
+      "productionLinesDetail": "手工5 + 自动10 + 柔性15, 首年不折旧; 租赁线净值0",
+      "constructionInProgress": 0,
+      "fixedAssetsTotal": 30,
+      "totalAssets": 83,
+      "longTermLiabilities": 10,
+      "shortTermLiabilities": 20,
+      "incomeTaxPayable": 0,
+      "liabilitiesTotal": 30,
+      "shareCapital": 70,
+      "retainedEarnings": 0,
+      "netProfitOfYear": -17,
+      "ownersEquityTotal": 53,
+      "totalLiabilitiesAndEquity": 83
+    }
+  },
+
+  "year2Start": {
+    "cashBefore": 35,
+    "actions": [
+      { "step": 3, "action": "payAdvertising",        "amount": 8, "cashDelta": -8,
+        "_added": "amount:8 为本轮补录。原文件只有 cashDelta，作为指令流缺少入参 —— 数值与 cashDelta 完全一致，零语义变化。" },
+      { "step": 5, "action": "payIncomeTax",          "cashDelta": 0, "note": "首年亏损" },
+      { "step": 6, "action": "payLongTermInterest",   "cashDelta": -1, "calc": "10 * 10%" },
+      { "step": 7, "action": "rollLongTermLoan",      "from": "FY5", "to": "FY4", "cashDelta": 0 },
+      { "step": 8, "action": "applyLongTermLoan",     "amount": 30, "cashDelta": 30 }
+    ],
+    "cashAfter": 56,
+    "creditLimitCheck": {
+      "priorYearEquity": 53,
+      "limit": 159,
+      "outstanding": 30,
+      "outstandingDetail": "长贷10 + 短贷20",
+      "available": 129,
+      "source": "S197"
+    }
+  },
+
+  "assertions": [
+    { "id": "Q1-close", "expect": 62 },
+    { "id": "Q2-close", "expect": 61 },
+    { "id": "Q3-close", "expect": 47 },
+    { "id": "Q4-close", "expect": 46 },
+    { "id": "yearEnd-cash", "expect": 35 },
+    { "id": "yearEnd-equity", "expect": 53 },
+    { "id": "yearEnd-netProfit", "expect": -17 },
+    { "id": "year2-openingBalance", "expect": 56 },
+    { "id": "year2-creditAvailable", "expect": 129 },
+    { "id": "processingFee-Q1", "expect": 0, "rule": "空闲产线数 x 1W" },
+    { "id": "processingFee-Q2", "expect": 2, "rule": "空闲产线数 x 1W" },
+    { "id": "processingFee-Q3", "expect": 2, "rule": "空闲产线数 x 1W" },
+    { "id": "processingFee-Q4", "expect": 4, "rule": "空闲产线数 x 1W" },
+    { "id": "maintenance", "expect": 11, "rule": "1+2+2+6" }
+  ]
+}

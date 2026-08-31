@@ -6,9 +6,9 @@
     "它解决的是 D12 那个问题：Alice 老师的程序坞里出现一个图标，双击直接进讲师控台。",
     "**不用签名、不用公证、不用 $99 开发者账号** —— 这是那个需求最省事的解法。"
   ],
-  "name": "企业经营模拟沙盘",
-  "short_name": "沙盘",
-  "description": "企业经营模拟沙盘 · 电子版",
+  "name": "Alice · 大冒险",
+  "short_name": "Alice",
+  "description": "Alice · 大冒险 · 企业经营模拟沙盘电子版",
   "start_url": "./?host",
   "scope": "./",
   "display": "standalone",

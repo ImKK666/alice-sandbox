@@ -1,0 +1,364 @@
+{
+  "$schema": "./rules.config.schema.md",
+  "meta": {
+    "name": "企业经营模拟沙盘",
+    "source": "PPT手工沙盘内部自用(1).pptx (214p, 作者: 大白哥)",
+    "compiledFrom": "docs/03-数值总表.md + docs/04-规则补全与裁定.md",
+    "currencyUnit": "W",
+    "provenanceLegend": {
+      "source": "直接来自 PPT 图/文",
+      "derived": "由源数据推导, 已被示范局现金流验证",
+      "ruling": "源文件冲突, 本配置选定的版本",
+      "supplied": "PPT 无此规则, 本配置补设, 可调"
+    }
+  },
+
+  "global": {
+    "teamSize": 5,
+    "years": 6,
+    "quartersPerYear": 4,
+    "initialCash": 70,
+    "chipValue": 1,
+    "bucketChips": 20,
+    "adminFeePerQuarter": 1,
+    "_provenance": {
+      "years": "ruling: 正文写5年, 但幻灯片排到第六年运营",
+      "initialCash": "source: S020",
+      "adminFeePerQuarter": "derived: 示范局每季 -1W"
+    }
+  },
+
+  "products": {
+    "_provenance": "source: image31; 原料单价为 derived (直接成本-加工费)/用量",
+    "P1": { "devCostPerQuarter": 1, "devTotal": 1, "devQuarters": 1, "processingFee": 1, "directCost": 2, "bom": { "R1": 1 } },
+    "P2": { "devCostPerQuarter": 1, "devTotal": 2, "devQuarters": 2, "processingFee": 1, "directCost": 3, "bom": { "R2": 2 } },
+    "P3": { "devCostPerQuarter": 1, "devTotal": 3, "devQuarters": 3, "processingFee": 1, "directCost": 4, "bom": { "R3": 3 } },
+    "P4": { "devCostPerQuarter": 1, "devTotal": 4, "devQuarters": 4, "processingFee": 1, "directCost": 5, "bom": { "R4": 4 } }
+  },
+
+  "materials": {
+    "_provenance": "unitPrice: derived (四产品反推一致); leadTime: R1/R2 示范局验证, R3/R4 由盘面在途格推出",
+    "R1": { "unitPrice": 1, "leadTimeQuarters": 1, "hasTransitSlot": false },
+    "R2": { "unitPrice": 1, "leadTimeQuarters": 1, "hasTransitSlot": false },
+    "R3": { "unitPrice": 1, "leadTimeQuarters": 2, "hasTransitSlot": true },
+    "R4": { "unitPrice": 1, "leadTimeQuarters": 2, "hasTransitSlot": true },
+    "payOnOrder": false,
+    "payOnArrival": true
+  },
+
+  "productionLines": {
+    "_provenance": "source: image58; installmentPlan 为 derived (示范局验证); depreciation 为 ruling (见 04 §1.1)",
+    "manual": {
+      "label": "超级手工线",
+      "purchaseCost": 5,
+      "installQuarters": 0,
+      "installmentPerQuarter": 5,
+      "productionQuarters": 2,
+      "changeoverCost": null,
+      "changeoverQuarters": 0,
+      "canChangeover": false,
+      "maintenancePerYear": 1,
+      "salvage": 1,
+      "annualDepreciation": 1,
+      "depreciationYears": 4,
+      "isOwnedAsset": true
+    },
+    "automatic": {
+      "label": "自动线",
+      "purchaseCost": 10,
+      "installQuarters": 2,
+      "installmentPerQuarter": 5,
+      "productionQuarters": 1,
+      "changeoverCost": 2,
+      "changeoverQuarters": 0,
+      "canChangeover": true,
+      "maintenancePerYear": 2,
+      "salvage": 2,
+      "annualDepreciation": 2,
+      "depreciationYears": 4,
+      "isOwnedAsset": true
+    },
+    "flexible": {
+      "label": "柔性线",
+      "purchaseCost": 15,
+      "installQuarters": 3,
+      "installmentPerQuarter": 5,
+      "productionQuarters": 1,
+      "changeoverCost": 0,
+      "changeoverQuarters": 0,
+      "canChangeover": true,
+      "maintenancePerYear": 2,
+      "salvage": 3,
+      "annualDepreciation": 3,
+      "depreciationYears": 4,
+      "isOwnedAsset": true
+    },
+    "leased": {
+      "label": "租赁线",
+      "purchaseCost": 0,
+      "installQuarters": 0,
+      "installmentPerQuarter": 0,
+      "productionQuarters": 1,
+      "changeoverCost": 2,
+      "changeoverQuarters": 0,
+      "canChangeover": true,
+      "maintenancePerYear": 6,
+      "salvage": -6,
+      "annualDepreciation": 0,
+      "depreciationYears": 0,
+      "isOwnedAsset": false,
+      "_note": "salvage -6 表示中途撤线需支付6W; 游戏结束自然到期不付 (见 04 §2.9 读法A)"
+    },
+    "rules": {
+      "batchSizePerLine": 1,
+      "depreciationStartsYear": 2,
+      "completionAtQuarterStart": true,
+      "_provenance": "batchSizePerLine: derived, 示范局四季加工费全部等于空闲产线数; depreciationStartsYear: source S161"
+    }
+  },
+
+  "factories": {
+    "_provenance": "source: image33",
+    "large": { "label": "大厂房", "buyPrice": 40, "rentPerYear": 5, "sellPrice": 40, "lineCapacity": 6 },
+    "small": { "label": "小厂房", "buyPrice": 30, "rentPerYear": 3, "sellPrice": 30, "lineCapacity": 4 },
+    "maxLineSlots": 10
+  },
+
+  "loans": {
+    "_provenance": "source: image30 + S030; minAmount 为 ruling (表图10 vs 正文1)",
+    "longTerm": {
+      "label": "长期贷款",
+      "availableAt": "yearStart",
+      "annualRate": 0.10,
+      "maxTermYears": 5,
+      "interestTiming": "yearStart",
+      "principalTiming": "atMaturity"
+    },
+    "shortTerm": {
+      "label": "短期贷款",
+      "availableAt": "quarterStart",
+      "annualRate": 0.05,
+      "termYears": 1,
+      "interestTiming": "atMaturity",
+      "principalTiming": "atMaturity"
+    },
+    "creditLimitMultiplier": 3,
+    "creditLimitBase": "priorYearEquity",
+    "creditLimitCountsBoth": true,
+    "minAmount": 10,
+    "minAmountAlternative": 1,
+    "amountMustBeInteger": true,
+    "amountMustBeMultipleOf": 1,
+    "allowEarlyRepayment": false,
+    "interestRounding": "half-up",
+    "otherLoans": {
+      "enabled": true,
+      "_note": "盘面有'其他贷款Q1-Q4'区但PPT未使用; 作为裁判特批高利贷 (见 04 §2.10)",
+      "_enabledBy": "D6 §6.1 决定启用它作为破产三级台阶的第二级, 并明确要求'需同步改 rules.config.json'。本次同步。20% 年息、1 年期、不占权益 3 倍额度。",
+      "suggestedAnnualRate": 0.20,
+      "suggestedTermYears": 1,
+      "exemptFromCreditLimit": true
+    }
+  },
+
+  "markets": {
+    "_provenance": "本地免费为 source(S023); 开拓费与期数为 derived; 广告解锁为 source(image18)",
+    "order": ["local", "regional", "domestic", "asian", "international"],
+    "developmentCostPerPhase": 1,
+    "developmentOnlyInQuarter": 4,
+    "maxPhasesPerYear": 1,
+    "local":         { "label": "本地",   "index": 0, "phasesRequired": 0, "freeForLocalCompany": true, "adUnlockYear": 2 },
+    "regional":      { "label": "区域",   "index": 1, "phasesRequired": 1, "freeForLocalCompany": false, "adUnlockYear": 2 },
+    "domestic":      { "label": "国内",   "index": 2, "phasesRequired": 2, "freeForLocalCompany": false, "adUnlockYear": 3 },
+    "asian":         { "label": "亚洲",   "index": 3, "phasesRequired": 3, "freeForLocalCompany": false, "adUnlockYear": 4 },
+    "international": { "label": "国际",   "index": 4, "phasesRequired": 4, "freeForLocalCompany": false, "adUnlockYear": 5 }
+  },
+
+  "iso": {
+    "_provenance": "supplied: 期数为补设 (见 04 §2.6)",
+    "costPerPhase": 1,
+    "onlyInQuarter": 4,
+    "maxPhasesPerYear": 1,
+    "ISO9000": { "phasesRequired": 2 },
+    "ISO14000": { "phasesRequired": 3 }
+  },
+
+  "receivables": {
+    "_provenance": "source: image6 (4格) + S151 (贴息10%)",
+    "termSlots": 4,
+    "discountRate": 0.10,
+    "allowPartialDiscount": true
+  },
+
+  "tax": {
+    "_provenance": "supplied: PPT未给税率 (见 04 §2.1)",
+    "incomeTaxRate": 0.25,
+    "alternativeClassicRate": 0.33,
+    "noTaxOnLoss": true,
+    "lossCarryForward": true,
+    "lossCarryForwardYears": null,
+    "paymentTiming": "nextYearStartStep5"
+  },
+
+  "orderDefault": {
+    "_provenance": "supplied: 订单池与定价为补设 (见 04 §2.4); 公式精确复现 S027 第二年本地 P1=6.0 / P2=7.5",
+    "priceFormula": "unitPrice = 4.5 + 1.5 * productIndex + 0.5 * marketIndex - 0.5 * (year - 2)",
+    "productIndex": { "P1": 1, "P2": 2, "P3": 3, "P4": 4 },
+    "totalPriceMustBeInteger": true,
+    "cardsPerProductPerMarket": "teamCount",
+    "byMarket": {
+      "local":         { "qtyRange": [1, 2], "paymentTermRange": [1, 1], "deliveryDeadlineRange": [4, 4], "isoRequirement": null,        "isoProbability": 0 },
+      "regional":      { "qtyRange": [2, 3], "paymentTermRange": [1, 2], "deliveryDeadlineRange": [4, 4], "isoRequirement": null,        "isoProbability": 0 },
+      "domestic":      { "qtyRange": [2, 4], "paymentTermRange": [2, 2], "deliveryDeadlineRange": [3, 4], "isoRequirement": "ISO9000",   "isoProbability": 0.25 },
+      "asian":         { "qtyRange": [3, 5], "paymentTermRange": [2, 3], "deliveryDeadlineRange": [3, 4], "isoRequirement": "ISO9000|ISO14000", "isoProbability": 0.25 },
+      "international": { "qtyRange": [4, 6], "paymentTermRange": [3, 4], "deliveryDeadlineRange": [2, 4], "isoRequirement": "ISO14000",  "isoProbability": 0.33 }
+    },
+    "year1HasNoOrderMeeting": true
+  },
+
+  "initialOrders": {
+    "_provenance": "source: S026 订单卡面",
+    "grantedByGovernment": true,
+    "orders": [
+      { "id": 1, "year": 1, "market": "local", "product": "P1", "qty": 1, "totalPrice": 6,  "deliveryDeadlineQuarter": 4, "paymentTermQuarters": 1, "isoRequired": null },
+      { "id": 2, "year": 1, "market": "local", "product": "P2", "qty": 2, "totalPrice": 16, "deliveryDeadlineQuarter": 4, "paymentTermQuarters": 2, "isoRequired": null }
+    ]
+  },
+
+  "orderMeeting": {
+    "_provenance": "两轮制为 source(S182-S192); 排序细则为 supplied (见 04 §2.5)",
+    "rounds": [
+      { "phase": "informal", "ad": true, "select": true, "ordersReturned": true },
+      { "phase": "formal",   "ad": true, "select": true, "ordersReturned": false }
+    ],
+    "adSubmittedSealed": true,
+    "selectionScope": "perMarketPerProductCell",
+    "marketIterationOrder": ["local", "regional", "domestic", "asian", "international"],
+    "productIterationOrder": ["P1", "P2", "P3", "P4"],
+    "rankBy": "cellAdSpendDesc",
+    "tieBreakers": ["marketTotalAdSpendDesc", "priorYearEquityAsc", "diceRoll"],
+    "minAdSpendToParticipate": 1,
+    "pickMode": "roundRobinOneCardEach"
+  },
+
+  "penalties": {
+    "_provenance": "supplied (见 04 §2.2)",
+    "orderDefaultPenaltyRate": 0.20,
+    "orderDefaultVoidsOrder": true,
+    "paidAt": "yearEndStep1"
+  },
+
+  "emergencyPurchase": {
+    "_provenance": "supplied (见 04 §2.3)",
+    "enabled": true,
+    "materialsOnly": true,
+    "priceMultiplier": 2,
+    "arrivesImmediately": true,
+    "quantityLimit": null,
+    "premiumBookedTo": "other"
+  },
+
+  "liquidation": {
+    "_provenance": "supplied (见 04 §2.8)",
+    "sellMaterialUnitPrice": 1,
+    "sellFinishedGoodsRecovery": "materialCostOnly",
+    "sellFinishedGoodsPrice": { "P1": 1, "P2": 2, "P3": 3, "P4": 4 },
+    "sellWorkInProgress": false,
+    "factorySaleToReceivable": true,
+    "factorySaleReceivableTerms": 4,
+    "factoryDiscountRate": 0.10,
+    "lineSaleAtSalvage": true
+  },
+
+  "scoring": {
+    "_provenance": "supplied (见 04 §2.7)",
+    "primary": "finalOwnersEquity",
+    "tieBreakers": ["cumulativeNetProfit", "finalYearNetProfit", "finalCash"],
+    "bankruptcyEquity": 0,
+    "weightedAlternative": {
+      "enabled": false,
+      "ownersEquity": 0.60,
+      "cumulativeNetProfit": 0.25,
+      "marketAndIsoCompletion": 0.10,
+      "orderFulfillmentRate": 0.05
+    }
+  },
+
+  "informationFee": {
+    "_provenance": "supplied: 报表有此科目但PPT未定义触发 (见 04 §2.11)",
+    "enabled": false,
+    "priceList": {
+      "viewRivalAnnualReports": 1,
+      "viewNextYearMarketPoolSummary": 2,
+      "viewRivalAdTable": 2
+    }
+  },
+
+  "expenseAccounts": {
+    "_provenance": "source: image56 / S105 / image60",
+    "board": ["税金", "贴息", "利息", "维修费", "产品研发费", "租金", "管理费", "广告费", "转产费", "市场开拓费", "ISO认证费", "其他", "折旧"],
+    "clearedAtYearEnd": true,
+    "mapping": {
+      "管理费": "综合费用表.管理费",
+      "广告费": "综合费用表.广告费",
+      "维修费": "综合费用表.设备维护费",
+      "转产费": "综合费用表.转产费",
+      "租金": "综合费用表.租金",
+      "市场开拓费": "综合费用表.市场准入开拓",
+      "产品研发费": "综合费用表.产品研发",
+      "ISO认证费": "综合费用表.ISO认证资格",
+      "其他": "综合费用表.其他",
+      "利息": "利润表.财务费用",
+      "贴息": "利润表.财务费用",
+      "税金": "利润表.所得税",
+      "折旧": "利润表.折旧"
+    }
+  },
+
+  "processFlow": {
+    "_provenance": "source: image13",
+    "yearStart": [
+      "年初现金余额",
+      "新年度规划会议",
+      "广告投放",
+      "参加订货会选订单/登记订单",
+      "支付应付税",
+      "支付长贷利息",
+      "更新长期贷款/长期贷款还款",
+      "申请长期贷款"
+    ],
+    "quarterly": [
+      "季初盘点(产品下线/生产线完工)",
+      "更新短期贷款/短期贷款还本付息",
+      "申请短期贷款",
+      "原材料入库/更新原料订单",
+      "下原料订单",
+      "购买/租用--厂房",
+      "更新生产/完工入库",
+      "新建/在建/转产/变卖--生产线",
+      "紧急采购",
+      "开始下一批生产",
+      "更新应收款/应收款收现",
+      "按订单交货",
+      "产品研发投资",
+      "厂房--出售(买转租)/退租/租转买",
+      "新市场开拓/ISO资格投资",
+      "支付管理费/更新厂房租金",
+      "出售库存",
+      "厂房贴现",
+      "应收款贴现",
+      "季末收入合计",
+      "季末支出合计",
+      "季末数额对账"
+    ],
+    "quarterlyAnytimeSteps": [9, 17, 18, 19],
+    "quarterlyQ4OnlySteps": [15],
+    "yearEnd": [
+      "缴纳违约订单罚款",
+      "缴纳设备维护费",
+      "计提折旧",
+      "新市场/ISO资格换证",
+      "结账"
+    ]
+  }
+}

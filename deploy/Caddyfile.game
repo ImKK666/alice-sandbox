@@ -1,0 +1,63 @@
+# deploy/Caddyfile.game —— 加进**已有** Caddy 的一个站点块
+#
+# 这台服务器上已经有一个 Caddy 在管 80/443（后面还挂着别的站点），
+# 所以这里给的不是一整份 Caddyfile，是**往那一份里追加的一段**。
+# 追加之后 `docker exec kk-caddy caddy reload --config /etc/caddy/Caddyfile`。
+#
+# ---------------------------------------------------------------------------
+# ★★ 这一段真正要解决的只有一件事：**别把 SSE 缓冲住**
+#
+# 07 号文档从 M5 起就把「反向代理缓冲 SSE」列为**唯一一条会砸场子**的真机风险，
+# 而它一直没能验证，因为验证它需要一个真的公网部署。
+#
+# 缓冲住的后果不是「慢一点」，是**课堂事故**：
+# 老师按下「全局冻结」（R-37：冻结 = 停表，用来对付极域广播锁输入），
+# 30 台学生机要在一秒内黑屏。如果代理攒够 4KB 或等到超时才吐，
+# 老师会在讲台上盯着一屏没反应的机器 —— 而他此刻正需要全班停下来。
+#
+# 两条措施，缺一不可：
+#
+#   ① `flush_interval -1`  收到多少转多少，不攒
+#   ② SSE 那条路**不压缩**  压缩器天然要攒够一个块才有得压。
+#      所以 `encode` 只写在另一条 handle 里，不写在站点级
+#
+# 顺带把读写超时放到 24 小时：SSE 是长连接，一节课 90 分钟，
+# 默认的 3 分钟会让全班每 3 分钟集体重连一次（能自愈，但没必要）。
+
+game.example.com {
+	# ---------- ① 事件流：不压缩、不缓冲、长超时 ----------
+	handle /api/stream* {
+		reverse_proxy alice-game:8080 {
+			flush_interval -1
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			transport http {
+				read_timeout 24h
+				write_timeout 24h
+			}
+		}
+	}
+
+	# ---------- ② 其余：正常反代 ----------
+	handle {
+		encode zstd gzip
+		reverse_proxy alice-game:8080 {
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			transport http {
+				read_timeout 5m
+				write_timeout 5m
+			}
+		}
+	}
+
+	log {
+		output file /data/alice-game-access.log {
+			roll_size 20mb
+			roll_keep 5
+		}
+		format json
+	}
+}

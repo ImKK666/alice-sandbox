@@ -14,7 +14,7 @@
 
 export const S = {
   banner: {
-    title: '企业经营模拟沙盘 · 课堂服务端',
+    title: 'Alice · 大冒险 · 课堂服务端',
     listening: (url: string) => `听在 ${url}`,
     roomCode: (code: string) => `房间码：${code}`,
     projector: (url: string) => `投影屏：${url}   ← 投这个，不要投操作台`,

@@ -5,5 +5,13 @@ dist-classroom/
 *.log
 
 # 运行期产物（M5 起）：事件日志与快照
-data/
+#
+# ⚠️ **必须写成 `/data/`，带前面那个斜杠。**
+#
+# 写成 `data/` 的话 git 会在**任意层级**上匹配它 —— 于是
+# `docs/data/rules.config.json`（整个数值层）和 `docs/data/demo-year1.golden.json`
+# （golden 回归重放的那份）**一起被忽略掉了**，而且悄无声息：
+# 本地什么都好，换一台机器 clone 下来连 `./ci.sh` 都跑不起来。
+# 部署到服务器时才发现的 —— 那时构建直接报「找不到 rules.config.json」。
+/data/
 *.jsonl

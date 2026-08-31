@@ -80,7 +80,7 @@ export type ExpenseCellName = ExpenseAccountId;
 
 export const T = {
   app: {
-    title: '企业经营模拟沙盘',
+    title: 'Alice · 大冒险',
     subtitle: '电子版 · 单机热座',
     engineNote: '规则引擎在浏览器里直接跑，不联网、不存档到服务器',
   },

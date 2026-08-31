@@ -1,0 +1,55 @@
+# deploy/docker-compose.yml —— 挂到已有的 Caddy 后面
+#
+# 这台服务器上已经有一个 Caddy 容器（`kk-caddy`）在管 80/443，后面挂着
+# 别的站点。所以**不另起一个 Caddy** —— 两个进程抢同一个端口，
+# 结果是谁先起谁赢，而输的那个静默不服务。
+#
+# 做法：本服务加入 Caddy 所在的那张网络，Caddy 按容器名 `alice-game` 找到它。
+# 网络声明成 `external`：**这份 compose 不拥有它**，`docker compose down`
+# 不会把别人的网络一起删掉。
+#
+# ⚠️ **在 `deploy/` 目录里跑**，不是在仓库根目录。
+#    `build.context: ..` 是相对**这个文件所在的目录**算的，
+#    把它复制到根目录再跑，context 就会指到仓库的上一级去。
+#    `.env`（讲师密码）也要放在 `deploy/` 里 —— compose 从同一个目录读它。
+#
+# 起停：
+#   cd /opt/alice-game/deploy
+#   docker compose up -d --build     # 改了代码之后
+#   docker compose logs -f           # 看启动横幅（房间码、讲师入口）
+#   docker compose restart
+
+services:
+  alice-game:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: alice-game:latest
+    container_name: alice-game
+    restart: unless-stopped
+    environment:
+      # ★ 讲师密码。**只在这里出现，不进仓库、不进镜像。**
+      #   值由 .env 提供（那个文件不进 git）
+      SANDBOX_HOST_PASSWORD: ${SANDBOX_HOST_PASSWORD:?讲师密码必须配}
+      TZ: Asia/Shanghai
+    volumes:
+      # 存档 + 崩溃恢复日志 + LLM 设置（含 API key，权限 0600）
+      - alice-game-data:/app/data
+    # ★ `--secure`：走公网 HTTPS，讲师会话 cookie 要带 Secure 标志。
+    #   Caddy 那一层已经强制 HTTPS，但 cookie 上不写的话，
+    #   任何一次误走 http 的请求都会把令牌明文发出去
+    command: ["node", "server/index.ts", "--port", "8080", "--data", "/app/data", "--secure"]
+    networks:
+      - kk-net
+    # ⚠️ **不映射端口到宿主机。** 只有 Caddy 需要访问它，
+    #    而 Caddy 在同一张网络里 —— 映射出去等于在公网上多开一个没有 HTTPS 的入口
+    expose:
+      - "8080"
+
+volumes:
+  alice-game-data:
+
+networks:
+  kk-net:
+    external: true
+    name: kk-erp_kk-net

@@ -174,7 +174,7 @@ function main(): number {
   const batch = arg('--batch');
   if (batch !== null && batch !== '') return runBatch(Number(batch));
 
-  line('企业经营模拟沙盘 · 引擎无头入口');
+  line('Alice · 大冒险 · 引擎无头入口');
   line('');
   line('  --replay <file>   重放 golden 指令流并逐条核对');
   line('  --strict          严格档（租赁线转产照收 2W，年末权益 51 而非 53）');

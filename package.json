@@ -2,7 +2,7 @@
   "name": "sandbox",
   "version": "0.1.0",
   "private": true,
-  "description": "企业经营模拟沙盘 · 电子版",
+  "description": "Alice · 大冒险 · 企业经营模拟沙盘电子版",
   "type": "module",
   "engines": {
     "node": ">=22.18"
