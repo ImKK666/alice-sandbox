@@ -20,8 +20,12 @@ import { useEffect, useState } from 'react';
 import { Rich } from '../components/Rich.tsx';
 import { T } from '../i18n/text.ts';
 import type { JoinErrorCode, RoomListEntry, SeatSummary } from '../../server/protocol.ts';
-import { createRoom, hostLogin, joinRoom, listRooms } from './client.ts';
+import { SOLO_MIN_TEAMS } from '../../server/protocol.ts';
+import { createRoom, hostLogin, joinRoom, listRooms, startSolo } from './client.ts';
 import { LlmPanel } from './LlmPanel.tsx';
+
+/** 席位上限。与服务端 `S.seats.defaults` 的长度一致 —— 那边也按同一个数夹 */
+const MAX_TEAMS = 6;
 
 export type JoinProps = {
   /** 服务端已知的席位表（进场前也能读，`GET /api/room`）；空数组就只让填名字 */
@@ -35,20 +39,25 @@ export type JoinProps = {
   readonly onOffline: () => void;
 };
 
+/** 这一屏现在有三条岔路。`?host` 直接落在讲师那条 */
+type Screen = 'student' | 'host' | 'solo';
+
 export function Join(props: JoinProps): React.JSX.Element {
-  const [host, setHost] = useState(props.hostRequested);
+  const [screen, setScreen] = useState<Screen>(props.hostRequested ? 'host' : 'student');
   return (
     <div className="main">
       <div className="card" style={{ maxWidth: '620px', margin: '40px auto' }}>
         <h1>{T.app.title}</h1>
-        {host ? (
+        {screen === 'host' && (
           <HostLogin
             onDone={props.onHost}
-            onBack={() => setHost(false)}
+            onBack={() => setScreen('student')}
             {...(props.onConsole === undefined ? {} : { onConsole: props.onConsole })}
           />
-        ) : (
-          <StudentJoin {...props} onHostMode={() => setHost(true)} />
+        )}
+        {screen === 'solo' && <SoloStart onJoined={props.onJoined} onBack={() => setScreen('student')} />}
+        {screen === 'student' && (
+          <StudentJoin {...props} onHostMode={() => setScreen('host')} onSoloMode={() => setScreen('solo')} />
         )}
       </div>
     </div>
@@ -56,10 +65,106 @@ export function Join(props: JoinProps): React.JSX.Element {
 }
 
 // ============================================================================
+// 单人对战 AI
+// ============================================================================
+
+/**
+ * 第三种玩法的入口。
+ *
+ * 它做的事少得出奇：填两个数、点一下、拿到 seatToken 直接进 `<Online>`。
+ * 之所以这么少，是因为**服务端一次请求就把一整局配好了**
+ * （建房 → 落座 → 其余席位转托管并各定一个性格 → 开局），
+ * 而不是让界面按顺序敲三个端点 —— 那样中间任何一步失败都会留下一个半开的房间，
+ * 而这个模式里没有讲师在旁边收拾它。
+ *
+ * ⚠️ 界面上**没有种子输入框**，而且不是忘了做：订单池按种子派生，
+ *    能自己填种子就能把课堂那一局的订单池在线下预演二十遍。
+ */
+export function SoloStart(props: {
+  readonly onJoined: (seatId: string, seatToken: string) => void;
+  readonly onBack: () => void;
+}): React.JSX.Element {
+  const [teams, setTeams] = useState(3);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<keyof typeof T.net.solo.errors | null>(null);
+  /** 服务端如实告知的「对手是谁在下」。开局前不知道，所以是 null */
+  const [ai, setAi] = useState<'llm' | 'rule' | null>(null);
+
+  const go = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    const res = await startSolo(teams, name);
+    setBusy(false);
+    if (!res.ok) {
+      setError(res.code);
+      return;
+    }
+    setAi(res.ai);
+    props.onJoined(res.seatId, res.seatToken);
+  };
+
+  return (
+    <>
+      <h3>{T.net.solo.title}</h3>
+      <p className="hint">{T.net.solo.hint}</p>
+      <div className="stack">
+        <div className="row">
+          <label>
+            {T.net.solo.teams}
+            <input
+              type="number"
+              className="money"
+              style={{ width: '60px' }}
+              min={SOLO_MIN_TEAMS}
+              max={MAX_TEAMS}
+              value={teams}
+              onChange={(e) =>
+                setTeams(Math.max(SOLO_MIN_TEAMS, Math.min(MAX_TEAMS, Math.trunc(Number(e.target.value)))))
+              }
+            />
+          </label>
+          <span className="hint">{T.net.solo.teamsHint(SOLO_MIN_TEAMS, MAX_TEAMS)}</span>
+        </div>
+
+        <div className="row">
+          <label>
+            {T.net.solo.name}
+            <input value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <span className="hint">{T.net.solo.nameHint}</span>
+        </div>
+
+        {ai !== null && (
+          <div className="empty-state">
+            <Rich text={ai === 'llm' ? T.net.solo.aiLlm : T.net.solo.aiRule} />
+          </div>
+        )}
+        {error !== null && (
+          <div className="errors">
+            <p>{T.net.solo.errors[error]}</p>
+          </div>
+        )}
+
+        <div className="row">
+          <button className="primary" onClick={() => void go()} disabled={busy}>
+            {busy ? T.net.solo.starting : T.net.solo.start}
+          </button>
+          <button onClick={props.onBack}>{T.common.back}</button>
+        </div>
+        <p className="hint">{T.net.solo.whyOnline}</p>
+      </div>
+    </>
+  );
+}
+
+// ============================================================================
 // 学生
 // ============================================================================
 
-function StudentJoin(props: JoinProps & { readonly onHostMode: () => void }): React.JSX.Element {
+function StudentJoin(
+  props: JoinProps & { readonly onHostMode: () => void; readonly onSoloMode: () => void },
+): React.JSX.Element {
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
   const [seatId, setSeatId] = useState('');
@@ -159,6 +264,13 @@ function StudentJoin(props: JoinProps & { readonly onHostMode: () => void }): Re
           </button>
           <span className="spacer" style={{ flex: 1 }} />
           <button onClick={props.onHostMode}>{T.net.login}</button>
+        </div>
+
+        {/* ★ 另外两种玩法：都是「没有房间码也能玩」的那一档，所以摆在一起、摆在下面。
+            上面那一排是「我来上课」，这一排是「我自己玩」—— 学生一眼分得出自己属于哪一类 */}
+        <hr />
+        <div className="row">
+          <button onClick={props.onSoloMode}>{T.net.solo.button}</button>
           <button onClick={props.onOffline}>{T.net.offline}</button>
         </div>
         <p className="hint">{T.net.modeHint}</p>

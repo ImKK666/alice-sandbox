@@ -6,6 +6,7 @@
 //   node server/index.ts --room 6                 起来就开一个 6 队的房间（省事）
 //   node server/index.ts --resume --code ABC123   房间码复活，接着上次课打
 //   node server/index.ts --port 8080 --data ./data --secure
+//   node server/index.ts --solo 0                 关掉「单人对战 AI」（默认同时最多 24 局）
 //
 // 讲师密码走环境变量 `SANDBOX_HOST_PASSWORD`（**不进代码库**）。
 // 没配就随机生成一个并在启动时打印一次 —— 不给默认密码，
@@ -57,6 +58,8 @@ const hub = await serve({
   requireJoinApproval: !has('--open'),
   turnTimeoutMs: Number(arg('--turn-seconds') ?? '20') * 1000,
   groupTimeoutMs: Number(arg('--group-seconds') ?? '0') * 1000,
+  // 单人对战 AI：谁都能开，所以要有个数封住。`--solo 0` = 这台服务器不开放这个模式
+  soloMax: Number(arg('--solo') ?? '24'),
 });
 
 const base = arg('--url') ?? hub.url();

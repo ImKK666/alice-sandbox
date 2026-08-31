@@ -71,6 +71,17 @@ export type RuntimeOptions = Omit<RoomOptions, 'code' | 'hostToken'> & {
    * 由 `hub.ts` 造一个共用的（设置、预算、统计都是全服务器一份），房间只借用。
    */
   readonly llm?: LlmBridge;
+  /**
+   * 这是一局**单人对战 AI**（第十三轮）。
+   *
+   * 只影响两件事，都是生命周期上的：
+   *   · 回收得更快 —— 课堂房间空半天可能是课间，单人局空半小时就是人走了
+   *   · 计入 `soloCount()`，用来给「同时能开几局」封顶
+   *
+   * 玩法上一个字都不差：它就是一个 requireJoinApproval 关掉、
+   * 除自己以外全部转托管的普通房间。
+   */
+  readonly solo?: boolean;
 };
 
 export type RoomRuntime = {
@@ -78,6 +89,7 @@ export type RoomRuntime = {
   readonly clock: Clock;
   readonly timings: Timings;
   readonly owner: string;
+  readonly solo: boolean;
   room(): Room;
   patch(next: Room): void;
   pump(force?: boolean): void;
@@ -281,6 +293,7 @@ export function createRuntime(opts: RuntimeOptions): RoomRuntime {
     clock,
     timings,
     owner: opts.owner ?? '',
+    solo: opts.solo === true,
     room: () => room,
     patch(next: Room): void {
       room = next;
@@ -385,8 +398,14 @@ export type Registry = {
    *   · 空房间（从来没人进过）超过 `idleMs` 就收掉
    *   · 已关闭的房间立刻从表里摘掉
    * 返回收掉了几个。
+   *
+   * @param soloIdleMs 单人局的空闲上限，通常**短得多**。课堂房间空半天可能只是课间，
+   *                   而单人局没人连着就是人走了 —— 而它是谁都能开的，
+   *                   留着不收等于给「谁都能开」这件事去掉了上限。
    */
-  sweep(idleMs: number): number;
+  sweep(idleMs: number, soloIdleMs?: number): number;
+  /** 现在有几局单人对战在跑。`hub.ts` 用它给「同时能开几局」封顶 */
+  soloCount(): number;
   size(): number;
 };
 
@@ -441,7 +460,7 @@ export function createRegistry(): Registry {
       rooms.delete(code);
       return true;
     },
-    sweep(idleMs: number): number {
+    sweep(idleMs: number, soloIdleMs?: number): number {
       let removed = 0;
       for (const [code, rt] of [...rooms]) {
         if (rt.closed()) {
@@ -449,7 +468,8 @@ export function createRegistry(): Registry {
           removed += 1;
           continue;
         }
-        const untouched = rt.connCount() === 0 && rt.clock.now() - rt.lastActivity() > idleMs;
+        const limit = rt.solo ? (soloIdleMs ?? idleMs) : idleMs;
+        const untouched = rt.connCount() === 0 && rt.clock.now() - rt.lastActivity() > limit;
         if (untouched) {
           rt.close();
           rooms.delete(code);
@@ -458,6 +478,7 @@ export function createRegistry(): Registry {
       }
       return removed;
     },
+    soloCount: () => [...rooms.values()].filter((rt) => rt.solo && !rt.closed()).length,
     size: () => rooms.size,
   };
 }

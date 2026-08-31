@@ -26,6 +26,7 @@ import type {
   RoomInfo,
   RoomListEntry,
   SeatSummary,
+  SoloResponse,
   SubmitResponse,
   WireQueued,
   LlmCheckResult,
@@ -118,6 +119,31 @@ export async function joinRoom(
     }),
   });
   return (await res.json()) as JoinResponse;
+}
+
+/**
+ * 开一局单人对战 AI。
+ *
+ * **一次请求就开完**：建房、落座、其余席位转托管并各定一个性格、开局，
+ * 全在服务端一步做完（见 `server/hub.ts` 的 handleSolo）。
+ * 客户端这边因此没有中间态可管 —— 拿到 seatToken 就直接进联机那一屏。
+ *
+ * ⚠️ **没有 seed 参数，而且不该有。** 订单池是按种子派生的，
+ *    让学生自己指定种子就等于把课堂那一局的订单池拿去线下预演。
+ *
+ * 连不上就返回 `NO_SERVER` —— 这个模式**做不成单机**：模型只能从服务端调。
+ */
+export async function startSolo(teams: number, name: string): Promise<SoloResponse | { ok: false; code: 'NO_SERVER' }> {
+  try {
+    const res = await fetch('/api/solo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ protocol: PROTOCOL_VERSION, teams, name }),
+    });
+    return (await res.json()) as SoloResponse;
+  } catch {
+    return { ok: false, code: 'NO_SERVER' };
+  }
 }
 
 export async function submitQueue(seatToken: string, groupKey: string, queue: readonly WireQueued[]): Promise<SubmitResponse> {

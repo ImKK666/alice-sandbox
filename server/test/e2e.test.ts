@@ -19,7 +19,8 @@ import { canonicalize } from '../../engine/snapshot.ts';
 import type { LedgerEvent } from '../../engine/types.ts';
 import { manualClock, type ManualClock } from '../clock.ts';
 import { serve, type Hub } from '../hub.ts';
-import type { Frame, HostCommand, JoinResponse } from '../protocol.ts';
+import type { Frame, HostCommand, JoinResponse, SoloResponse } from '../protocol.ts';
+import { SOLO_MIN_TEAMS } from '../protocol.ts';
 import { currentGroup, roomInfo } from '../room.ts';
 
 // ============================================================================
@@ -941,6 +942,161 @@ test('★ 还没填模型名也要能列模型 —— 否则「要填模型得�
     const body = (await res.json()) as { ok: boolean; models: { id: string }[] };
     assert.equal(body.ok, true);
     assert.deepEqual(body.models.map((m) => m.id), ['gemini-x'], '列模型压根不需要模型名');
+  } finally {
+    await hub.close();
+  }
+});
+
+// ============================================================================
+// 单人对战 AI（第十三轮）
+// ============================================================================
+//
+// 这个模式的整条链路都在**一次 POST** 里：建房 → 落座 → 其余席位转托管并各定
+// 一个性格 → 开局。所以它只能这么测 —— 拆开测每一步都通过，而合起来是断的，
+// 恰恰是 M6「学生永远卡在等讲师放行」那次事故的形状。
+
+async function soloHub(over: Parameters<typeof serve>[0] = {}): Promise<Hub> {
+  return serve({
+    port: 0,
+    staticRoot: null,
+    dataDir: null,
+    tickMs: 0,
+    session: { devChecks: false },
+    ...over,
+  });
+}
+
+test('★ 单人对战：一次 POST 就能开打 —— 拿到令牌能直接连上，无需讲师放行', async () => {
+  const hub = await soloHub();
+  try {
+    const res = await post(hub.url(), '/api/solo', { protocol: 1, teams: 3, name: '我' });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as SoloResponse;
+    assert.ok(body.ok, `开局失败：${JSON.stringify(body)}`);
+
+    // ① 拿到的令牌**直接就能用** —— 默认配置下审批入队是开着的，
+    //    这个模式必须把它关掉，否则没有讲师来点那一下，学生永远进不去
+    const client = await connect(hub.url(), body.seatId, body.seatToken);
+    try {
+      assert.equal(client.frames[0]?.room.code, body.code);
+      // ② 已经在打了，不是停在大厅等谁来开课
+      assert.notEqual(client.frames[0]?.room.roomPhase, 'lobby');
+    } finally {
+      client.stop();
+    }
+
+    // ③ 除自己以外全是托管，而且是**明确转成 bot**（llmTasks 只问这一种，
+    //    「空着没人来」它一律不问 —— 见 bridge.ts）
+    const seats = hub.registry().byCode(body.code)?.room().seats ?? [];
+    assert.equal(seats.length, 3);
+    assert.equal(seats[0]?.controller, 'human');
+    assert.deepEqual(seats.slice(1).map((s) => s.controller), ['bot', 'bot']);
+
+    // ④ ★ 一人一个性格。全用同一种的话，几个 AI 会给出几乎一样的规划和投放表 ——
+    //    「三个对手」实际上只有一个对手，重复了三遍
+    const personas = seats.slice(1).map((s) => s.persona);
+    assert.equal(new Set(personas).size, personas.length, `AI 的性格重复了：${personas.join(',')}`);
+    assert.ok(personas.every((p) => p !== null), '托管席位没定性格，会落回全局默认');
+  } finally {
+    await hub.close();
+  }
+});
+
+test('单人对战：至少两支队伍 —— 只有自己一个人没有「对战」可言', async () => {
+  const hub = await soloHub();
+  try {
+    for (const teams of [-3, 0, 1]) {
+      const res = await post(hub.url(), '/api/solo', { protocol: 1, teams });
+      const body = (await res.json()) as SoloResponse;
+      assert.ok(body.ok);
+      const seats = hub.registry().byCode(body.code)?.room().seats ?? [];
+      assert.equal(seats.length, SOLO_MIN_TEAMS, `teams=${teams} 应当被夹到 ${SOLO_MIN_TEAMS}`);
+    }
+    // 上限同样夹住 —— 席位默认名只有六个
+    const big = (await (await post(hub.url(), '/api/solo', { protocol: 1, teams: 99 })).json()) as SoloResponse;
+    assert.ok(big.ok);
+    assert.equal(hub.registry().byCode(big.code)?.room().seats.length, 6);
+  } finally {
+    await hub.close();
+  }
+});
+
+test('★ 单人对战：没配 key 时如实说「对手是规则机器人」，不含糊', async () => {
+  // 含糊的代价很具体：学生以为自己在跟大模型过招，复盘时得出的结论全是错的。
+  const hub = await soloHub();
+  try {
+    const body = (await (await post(hub.url(), '/api/solo', { protocol: 1, teams: 2 })).json()) as SoloResponse;
+    assert.ok(body.ok);
+    assert.equal(body.ai, 'rule');
+  } finally {
+    await hub.close();
+  }
+});
+
+test('★ 单人对战：种子由服务端生成 —— 客户端塞 seed 进来也不认', async () => {
+  // 订单池按种子派生。能自己指定种子就能把课堂那一局的池子在线下预演二十遍
+  //（`hub.ts` 头部把这一条列为「建房是讲师专属」的两个理由之一）。
+  const hub = await soloHub();
+  try {
+    const codes: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const body = (await (
+        await post(hub.url(), '/api/solo', { protocol: 1, teams: 2, seed: 'fixed', session: { seed: 'fixed' } })
+      ).json()) as SoloResponse;
+      assert.ok(body.ok);
+      codes.push(hub.registry().byCode(body.code)?.room().session.seed ?? '');
+    }
+    assert.equal(new Set(codes).size, 3, `三局用了同一个种子：${codes.join(' / ')}`);
+  } finally {
+    await hub.close();
+  }
+});
+
+test('单人对战：同时开的局数有上限，到顶就明说；上限为 0 = 这台服务器不开放', async () => {
+  const hub = await soloHub({ soloMax: 2 });
+  try {
+    for (let i = 0; i < 2; i++) {
+      const body = (await (await post(hub.url(), '/api/solo', { protocol: 1, teams: 2 })).json()) as SoloResponse;
+      assert.ok(body.ok, `第 ${i + 1} 局应当开得起来`);
+    }
+    const res = await post(hub.url(), '/api/solo', { protocol: 1, teams: 2 });
+    assert.equal(res.status, 429);
+    const denied = (await res.json()) as SoloResponse;
+    assert.equal(denied.ok, false);
+    assert.equal(denied.ok === false ? denied.code : '', 'TOO_MANY');
+  } finally {
+    await hub.close();
+  }
+
+  const off = await soloHub({ soloMax: 0 });
+  try {
+    const res = await post(off.url(), '/api/solo', { protocol: 1, teams: 2 });
+    assert.equal(res.status, 403);
+    const body = (await res.json()) as SoloResponse;
+    assert.equal(body.ok === false ? body.code : '', 'DISABLED');
+  } finally {
+    await off.close();
+  }
+});
+
+test('单人对战：协议版本不一致直接拒绝', async () => {
+  const hub = await soloHub();
+  try {
+    const res = await post(hub.url(), '/api/solo', { protocol: 999, teams: 2 });
+    assert.equal(res.status, 400);
+    const body = (await res.json()) as SoloResponse;
+    assert.equal(body.ok === false ? body.code : '', 'BAD_PROTOCOL');
+  } finally {
+    await hub.close();
+  }
+});
+
+test('★ 单人对战：挑单不挂倒计时 —— 课堂上那 20 秒是为了别让一支队卡住三十个人', async () => {
+  const hub = await soloHub();
+  try {
+    const body = (await (await post(hub.url(), '/api/solo', { protocol: 1, teams: 2 })).json()) as SoloResponse;
+    assert.ok(body.ok);
+    assert.equal(hub.registry().byCode(body.code)?.timings.turnTimeoutMs, 0);
   } finally {
     await hub.close();
   }

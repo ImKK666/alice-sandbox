@@ -280,6 +280,65 @@ export type CreateRoomRequest = {
 
 export type CreateRoomResponse = { readonly ok: boolean; readonly code?: string; readonly reason?: string };
 
+// ============================================================================
+// 单人对战 AI（第十三轮）
+// ============================================================================
+//
+// 第三种玩法，与前两种的区别只在**谁坐在别的席位上**：
+//
+//   单机热座    引擎跑在浏览器里，一个人轮流替 N 支队伍操作。零服务端、零网络
+//   联机课堂    N 支真人队伍，讲师建房、放行、掌控节奏
+//   单人对战    **一个人 + N−1 个 AI**。要联网，因为模型只能从服务端调
+//
+// ⚠️ 「要联网」不是实现上的偷懒，是一条安全边界：API key 只在服务端，
+//    浏览器里从来没有过（见 `server/llm/service.ts`）。所以这个模式做不成纯单机 ——
+//    做成纯单机就意味着把 key 发给每一个学生。
+//
+// ---------------------------------------------------------------------------
+// 为什么这条端点**不要讲师令牌**，而建房要
+//
+// 建房是讲师专属的，理由在 `hub.ts` 头部：一是防止服务器被开局塞满，
+// 二是「订单池按 seed 派生，摸透一次就知道下节课每格有几张什么单」。
+//
+// 这两条在单人局上分别用别的办法挡住了，所以不必再加一道密码：
+//
+//   · 塞满  →  同时存在的单人局有硬上限（`soloMax`），到顶就明说「现在人太多」
+//   · 摸池  →  **种子由服务端随机生成，客户端根本没有这个字段**（见 `ids.ts` 的 newSeed）
+//
+// 加密码反而会把这个模式变成废的：它存在的意义就是「谁都能点开自己打一局」。
+// 真正花钱的那一半（模型调用）另有闸门 —— 讲师没配 key 时 AI 就是规则机器人，
+// 一个网络请求都不会发。
+
+/** 除了自己之外至少要有一个对手 —— 否则这个模式没有「对战」可言 */
+export const SOLO_MIN_TEAMS = 2;
+
+export type SoloRequest = {
+  readonly protocol: number;
+  /** 连自己一起算。2 = 我 + 1 个 AI */
+  readonly teams: number;
+  /** 我的队名。留空就用默认席位名 */
+  readonly name?: string;
+};
+
+export type SoloResponse =
+  | {
+      readonly ok: true;
+      readonly code: string;
+      readonly seatId: string;
+      readonly seatToken: string;
+      /**
+       * 对手到底是谁在下。**如实告知，不含糊**：
+       * 讲师没配 key（或把 seat 环节关了）时它就是 `rule`，界面要照实说 ——
+       * 否则学生会以为自己在跟大模型过招，而其实是那个确定性的规则机器人。
+       */
+      readonly ai: 'llm' | 'rule';
+    }
+  | { readonly ok: false; readonly code: SoloErrorCode };
+
+export type SoloErrorCode = 'BAD_PROTOCOL' | 'DISABLED' | 'TOO_MANY' | 'FAILED';
+
+// ============================================================================
+
 export type RoomListEntry = {
   readonly code: string;
   readonly year: number;

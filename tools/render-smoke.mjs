@@ -148,7 +148,25 @@ try {
   const { HostPanel } = await server.ssrLoadModule('/net/Host.tsx');
   const { Projector } = await server.ssrLoadModule('/net/Projector.tsx');
 
-  ok('Join · 进场页', renderToString(h(Join, { seats: [], onJoined: noop, onOffline: noop })));
+  const joinHtml = renderToString(h(Join, { seats: [], onJoined: noop, onOffline: noop }));
+  ok('Join · 进场页', joinHtml);
+
+  // ★ 三条岔路都要在第一屏上看得见。
+  //
+  // 回归：单人对战刚做出来时按钮藏在「讲师登录」后面 —— 一个学生自己打开网址
+  // 是永远点不到它的，而它恰恰是为「没有课堂的时候自己练」做的。
+  // 判据用**渲出来的 HTML**而不是 grep 源码：改个变量名就能绕过后者。
+  const { T } = await server.ssrLoadModule('/i18n/text.ts');
+  const missing = [T.net.solo.button, T.net.offline].filter((label) => !joinHtml.includes(label));
+  if (missing.length > 0) {
+    console.error(`  ✗ 进场页第一屏上找不到这些入口：${missing.join(' / ')}`);
+    failed++;
+  } else {
+    console.log('  ✓ 进场页三条岔路都在第一屏（回归：单人对战被藏在讲师登录后面）');
+  }
+
+  const { SoloStart } = await server.ssrLoadModule('/net/Join.tsx');
+  ok('SoloStart · 单人对战开局页', renderToString(h(SoloStart, { onJoined: noop, onBack: noop })));
 
   const roomInfo = {
     code: 'ABC123',
@@ -314,7 +332,6 @@ try {
   //    而屏幕上**根本没有任何地方能同意**。默认配置就是审批入队开着的，
   //    所以这是每节课的第一步，而它当时是断的。
   //    判据落在**渲出来的 HTML 里有没有那个入口**，不是源码里有没有那个变量名。
-  const { T } = await server.ssrLoadModule('/i18n/text.ts');
   const roomsHtml = renderToString(
     h(HostRooms, {
       token: 'tok',

@@ -61,6 +61,7 @@ import type {
   DraftView,
   GroupInfo,
   JoinErrorCode,
+  Persona,
   RoomInfo,
   RoomPhase,
   SeatSummary,
@@ -105,6 +106,17 @@ export type SeatSlot = {
    */
   readonly trialPrefs: PickPreference | null;
   readonly formalPrefs: PickPreference | null;
+  /**
+   * 这个席位的模型性格。null = 用讲师控台里那个全局默认。
+   *
+   * 之所以下放到席位一级，是单人对战局逼出来的：N−1 个 AI 全用同一种性格时
+   * 它们会给出**几乎一样**的年度规划和投放表 —— 同样的观测、同样的 prompt、
+   * 同样的模型。于是「五个对手」实际上只有一个对手，重复了五遍。
+   * 一人一个性格之后，抢格子的分布才散得开，那一局才有得打。
+   *
+   * 只进 prompt，**不进规则**：它改的是偏好，不是这个席位能做什么。
+   */
+  readonly persona: Persona | null;
 };
 
 export type PendingJoin = {
@@ -215,6 +227,7 @@ export function createRoom(opts: RoomOptions): { room: Room; timings: Timings } 
     adsSubmittedRound: 'none' as const,
     trialPrefs: null,
     formalPrefs: null,
+    persona: null,
   }));
   return {
     room: {
@@ -449,6 +462,11 @@ export function takeOverOffline(room: Room, clock: Clock, graceMs: number): Room
 
 export function setController(room: Room, seatId: string, controller: ControllerKind): Room {
   return { ...room, seats: room.seats.map((s) => (s.seatId === seatId ? { ...s, controller } : s)) };
+}
+
+/** 给一个席位定性格。null = 回到讲师控台里那个全局默认 */
+export function setPersona(room: Room, seatId: string, persona: Persona | null): Room {
+  return { ...room, seats: room.seats.map((s) => (s.seatId === seatId ? { ...s, persona } : s)) };
 }
 
 // ============================================================================

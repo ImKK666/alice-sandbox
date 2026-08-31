@@ -31,9 +31,9 @@ import { createLlmService, selfCheck } from './llm/service.ts';
 import type { Transport } from './llm/transport.ts';
 import { S } from './text.ts';
 import { systemClock, type Clock } from './clock.ts';
-import { newToken, normalizeRoomCode } from './ids.ts';
+import { newSeed, newToken, normalizeRoomCode } from './ids.ts';
 import { openSse, pathOf, query, readJson, sendJson, sendText, serveStatic } from './http.ts';
-import { encodeFrame, parseLastEventId, PROTOCOL_VERSION } from './protocol.ts';
+import { encodeFrame, parseLastEventId, PROTOCOL_VERSION, SOLO_MIN_TEAMS } from './protocol.ts';
 import type {
   CreateRoomRequest,
   CreateRoomResponse,
@@ -46,7 +46,10 @@ import type {
   LlmUpdateRequest,
   LoginRequest,
   LoginResponse,
+  Persona,
   ProjectorView,
+  SoloRequest,
+  SoloResponse,
   SubmitRequest,
 } from './protocol.ts';
 import {
@@ -61,6 +64,7 @@ import {
   rejectJoin,
   roomInfo,
   setController,
+  setPersona,
   stageGroup,
   standings,
   startPlaying,
@@ -115,6 +119,18 @@ export type ServeOptions = {
   readonly clock?: Clock;
   /** 空房间多久回收。默认 6 小时 */
   readonly roomIdleMs?: number;
+  /**
+   * 单人对战局多久回收。默认 30 分钟 —— 比课堂房间短一个数量级。
+   * 课堂房间空半天可能只是课间，单人局没人连着就是人走了。
+   */
+  readonly soloIdleMs?: number;
+  /**
+   * 同时最多几局单人对战。**0 = 关掉这个模式。**
+   *
+   * 它是这条公开端点唯一的闸门（见 protocol.ts 那一段）：建房要讲师密码，
+   * 而单人局谁都能开 —— 那就得有个数把「谁都能开」封住。
+   */
+  readonly soloMax?: number;
   /** cookie 要不要 Secure。生产走 HTTPS 应当为 true */
   readonly secureCookies?: boolean;
 };
@@ -171,7 +187,10 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
    */
   const injectedClock = (over: Partial<ServeOptions>): Clock | undefined => over.clock ?? opts.clock;
 
-  const runtimeOf = (names: readonly string[], over: Partial<ServeOptions> & { session?: Partial<Session>; owner?: string } = {}): RoomRuntime =>
+  const runtimeOf = (
+    names: readonly string[],
+    over: Partial<ServeOptions> & { session?: Partial<Session>; owner?: string; solo?: boolean } = {},
+  ): RoomRuntime =>
     registry.create({
       rules,
       session: baseSession({ teamCount: names.length, ...over.session }),
@@ -199,6 +218,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
       ...(over.resume === undefined ? (opts.resume === undefined ? {} : { resume: opts.resume }) : { resume: over.resume }),
       ...(opts.offlineGraceMs === undefined ? {} : { offlineGraceMs: opts.offlineGraceMs }),
       ...(over.owner === undefined ? {} : { owner: over.owner }),
+      ...(over.solo === undefined ? {} : { solo: over.solo }),
     });
 
   // M5 的用法：启动即开一个房间
@@ -254,6 +274,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
     if (path === '/api/host/llm/check' && req.method === 'POST') return void handleLlmCheck(req, res);
     if (path === '/api/projector' && req.method === 'GET') return void handleProjector(req, res);
 
+    if (path === '/api/solo' && req.method === 'POST') return void handleSolo(req, res);
     if (path === '/api/join' && req.method === 'POST') return void handleJoin(req, res);
     if (path === '/api/stream' && req.method === 'GET') return void handleStream(req, res);
     if (path === '/api/submit' && req.method === 'POST') return void handleSubmit(req, res);
@@ -344,6 +365,80 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
     }
     rt.pump(true);
     sendJson(res, 200, { ok: true, code: rt.code } satisfies CreateRoomResponse);
+  };
+
+  // ───────────────────────────────────────────────── 单人对战 AI（第十三轮）
+  //
+  // 一整局在**一次请求**里配好：建房 → 落座 → 其余席位转托管并各定一个性格
+  // → 开局。返回 seatToken，浏览器拿着它直接进联机那一屏 ——
+  // 与课堂那条路走的是同一套组件、同一条 SSE、同一个引擎。
+  //
+  // 「一次请求」是有意的：这个模式的卖点就是**点一下就开打**。
+  // 拆成「建房 / 进场 / 开课」三步，中间任何一步失败都会留下一个半开的房间，
+  // 而没有讲师在旁边收拾它。
+  const SOLO_PERSONAS: readonly Persona[] = ['aggressive', 'balanced', 'cautious'];
+  const soloMax = opts.soloMax ?? 24;
+
+  const handleSolo = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const body = await readJson<SoloRequest>(req);
+    if (body === null || body.protocol !== PROTOCOL_VERSION) {
+      return sendJson(res, 400, { ok: false, code: 'BAD_PROTOCOL' } satisfies SoloResponse);
+    }
+    if (soloMax <= 0) return sendJson(res, 403, { ok: false, code: 'DISABLED' } satisfies SoloResponse);
+    // 先扫一遍：不然被回收的名额要等下一次 sweep（60 秒）才还回来
+    registry.sweep(opts.roomIdleMs ?? 6 * 60 * 60 * 1000, opts.soloIdleMs ?? 30 * 60 * 1000);
+    if (registry.soloCount() >= soloMax) {
+      return sendJson(res, 429, { ok: false, code: 'TOO_MANY' } satisfies SoloResponse);
+    }
+
+    const teams = Math.max(SOLO_MIN_TEAMS, Math.min(DEFAULT_SEATS.length, Math.trunc(body.teams)));
+    /** 性格写进席位名（见 server/text.ts）—— 于是刷新、投影、控台上都看得见 */
+    const personas = Array.from({ length: teams - 1 }, (_, i) => SOLO_PERSONAS[i % SOLO_PERSONAS.length] as Persona);
+    const names = [S.seats.solo.you, ...personas.map((p) => S.seats.solo.ai[p])];
+
+    const rt = runtimeOf(names, {
+      solo: true,
+      // ★ 种子由服务端随机生成，客户端**没有这个字段**。见 ids.ts 的 newSeed
+      session: { seed: newSeed(), teamCount: teams },
+      // 谁都不用等，所以挑单不挂倒计时。课堂上那 20 秒是为了不让一支队卡住三十个人
+      turnTimeoutMs: 0,
+      groupTimeoutMs: 0,
+      requireJoinApproval: false,
+    });
+
+    let room = rt.room();
+    const mine = room.seats[0];
+    if (mine === undefined) return sendJson(res, 500, { ok: false, code: 'FAILED' } satisfies SoloResponse);
+
+    const outcome = join(room, { name: body.name ?? '', seatId: mine.seatId }, rt.clock, newToken);
+    if (!outcome.ok) {
+      registry.close(rt.code);
+      return sendJson(res, 500, { ok: false, code: 'FAILED' } satisfies SoloResponse);
+    }
+    room = outcome.room;
+
+    // 除自己以外全部转托管，并一人一个性格。
+    //
+    // ⚠️ 必须是 `controller: 'bot'`，不能只是「空着没人来」——
+    //    `llmTasks()` 只问明确转成托管的席位（见 bridge.ts 那段注释），
+    //    空席位它一律不问，因为讲师随时可能放个学生进去。
+    for (const [i, persona] of personas.entries()) {
+      const slot = room.seats[i + 1];
+      if (slot === undefined) continue;
+      room = setPersona(setController(room, slot.seatId, 'bot'), slot.seatId, persona);
+    }
+    rt.patch(startPlaying(room, rt.clock, rt.timings));
+    rt.pump(true);
+
+    sendJson(res, 200, {
+      ok: true,
+      code: rt.code,
+      seatId: outcome.seat.seatId,
+      seatToken: outcome.seat.token,
+      // ★ 如实告知对手是谁在下。没配 key 时它就是规则机器人，界面要照实说 ——
+      //   否则学生以为自己在跟大模型过招，而其实不是
+      ai: llm.enabled('seat') ? 'llm' : 'rule',
+    } satisfies SoloResponse);
   };
 
   // ──────────────────────────────────────────────────────────── LLM 设置
@@ -710,7 +805,13 @@ export async function serve(opts: ServeOptions = {}): Promise<Hub> {
       }, 25_000)
     : null;
   // 空房间回收（C.4「防止被刷」）
-  const sweeper = tickMs > 0 ? setInterval(() => registry.sweep(opts.roomIdleMs ?? 6 * 60 * 60 * 1000), 60_000) : null;
+  const sweeper =
+    tickMs > 0
+      ? setInterval(
+          () => registry.sweep(opts.roomIdleMs ?? 6 * 60 * 60 * 1000, opts.soloIdleMs ?? 30 * 60 * 1000),
+          60_000,
+        )
+      : null;
   timer?.unref();
   beat?.unref();
   sweeper?.unref();

@@ -155,7 +155,10 @@ export function createLlmBridge(deps: { readonly service: LlmService }): LlmBrid
     // ★ 一个席位一份观测。这一行就是「三次独立调用」的全部实现
     const obs = redactFor(seatId, snapshot.state, snapshot.rules, snapshot.session);
     const rules: Rules = snapshot.rules;
-    const askDeps = { client, rules, persona: deps.service.view().persona, onAlive };
+    // 席位上定了性格就用席位的（单人对战局给每个 AI 各定一个，见 room.ts 的 setPersona），
+    // 没定就用讲师控台里那个全局默认
+    const persona = snapshot.seats.find((s) => s.seatId === seatId)?.persona ?? deps.service.view().persona;
+    const askDeps = { client, rules, persona, onAlive };
     const bot = botAdvisor();
 
     if (task.kind === 'plan') {
